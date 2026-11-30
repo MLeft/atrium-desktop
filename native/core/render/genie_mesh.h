@@ -22,12 +22,13 @@ inline constexpr int kGenieDefaultPicturePadPx = 2;
 
 inline constexpr double kGenieFlightMs = 560.0;
 inline constexpr double kGenieCoverTimeoutMs = 50.0;
-inline constexpr double kGenieRestoreMaxHoldMs = 180.0;
+inline constexpr double kGenieRestoreMaxHoldMs = 320.0;
 inline constexpr double kGenieDissolveMs = 160.0;
-// A restored window is shown the moment the pour lands, but its own first frames are not in the
-// composition yet: the picture holds for this long before it starts to dissolve, so the window has
-// drawn over the old one instead of flashing a blank or stale frame under the fading picture.
-inline constexpr double kGenieRestoreMinHoldMs = 110.0;
+// A restored window is shown the moment the pour lands, but its own frames are not there yet: DWM
+// first presents the low-resolution thumbnail it kept while the window was minimized and the app's
+// redraw only replaces it later. The picture holds for this long before it starts to dissolve, so
+// the clear snapshot covers that washed-out first frame instead of fading away to it.
+inline constexpr double kGenieRestoreMinHoldMs = 280.0;
 
 struct GenieTiming {
     double flightMs = kGenieFlightMs;
