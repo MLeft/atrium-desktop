@@ -87,7 +87,7 @@ void StartMenu::PaintFolderCard(Canvas& c, std::vector<ShapeDip>& shapes, float 
 
 void StartMenu::Paint(Canvas& c)
 {
-    visibleIcons_.clear(), tipText_.clear();
+    visibleIcons_.clear(), tipText_.clear(), tipRect_ = {};
     const Theme& t = c.theme;
     const double now = c.now;
     hits_.clear();
@@ -263,11 +263,13 @@ void StartMenu::PaintTileFace(Canvas& c, const Theme& t, const Tile& tile, D2D1_
     }
     // A carried app over it: it opens up to take it (a folder of the two).
     float into = Hover(c, id + L"#into", target);
+    const bool hideLabel = hideLabels_ && !(naming_ && id == namingHit_);
     const float icon = IconSize(), ch = r.bottom - r.top;
     // The icon and the name under it, as one block, centred in the cell. The
     // name grows with the icon, so the block keeps its proportions.
-    const float labelH = LabelH(), block = icon + 4 + labelH;
-    float cx = (r.left + r.right) / 2, iy = r.top + std::max(6.f, (ch - block) / 2);
+    const float block = icon + 4 + LabelH();
+    float cx = (r.left + r.right) / 2;
+    float iy = hideLabel ? r.top + (ch - icon) / 2 : r.top + std::max(6.f, (ch - block) / 2);
     D2D1_RECT_F ir = D2D1::RectF(cx - icon / 2, iy, cx + icon / 2, iy + icon);
     c.BeginGroup(1, pressed ? 0.94f : 1 + 0.08f * hv + 0.1f * into, cx, iy + icon, 0, -2 * hv);
     if (into > 0.01f) {
@@ -296,11 +298,25 @@ void StartMenu::PaintTileFace(Canvas& c, const Theme& t, const Tile& tile, D2D1_
         PaintTileNaming(c, t, tile, r, lr);
         return;
     }
+    const bool allowTip = !drag_.on && !menuOpen_ && !powerOpen_ && !sizing_ && !naming_ && !folderClosing_ && std::fabs(pageShown_ - float(page_)) <= 0.01f &&
+                          (folder_ < 0 || (folderGrow_ >= 0.99f && std::fabs(folderPageShown_ - float(folderPage_)) <= 0.01f));
+    const bool tileCanTip = allowTip && hover_ == id && id != L"#carried" && (folder_ < 0 || id.starts_with(L"fapp:")) && !tile.name.empty();
+    if (hideLabel) {
+        if (tileCanTip) {
+            tipText_ = tile.name;
+            tipRect_ = D2D1::RectF(r.left, ir.bottom + 4, r.right, r.bottom);
+        }
+        return;
+    }
     const bool twoLines = 2.f * (c.Caret(L"A", lr, LabelSize(), DWRITE_FONT_WEIGHT_NORMAL, 0).bottom - lr.top) <= (lr.bottom - lr.top) + 0.5f;
+    const bool showTip = tileCanTip && c.TextWidth(tile.name, LabelSize()) > (lr.right - lr.left) &&
+                         (!twoLines || c.Caret(tile.name, lr, LabelSize(), DWRITE_FONT_WEIGHT_NORMAL, tile.name.size()).bottom > lr.bottom + 0.5f);
+    if (showTip) {
+        tipText_ = tile.name;
+        tipRect_ = lr;
+        return;
+    }
     c.Text(tile.name, lr, LabelSize(), t.text, DWRITE_FONT_WEIGHT_NORMAL, 1, twoLines);
-    if (hover_ == id && id != L"#carried" && (folder_ < 0 || id.starts_with(L"fapp:")) && c.TextWidth(tile.name, LabelSize()) > (lr.right - lr.left) &&
-        (!twoLines || c.Caret(tile.name, lr, LabelSize(), DWRITE_FONT_WEIGHT_NORMAL, tile.name.size()).bottom > lr.bottom + 0.5f))
-        tipText_ = tile.name, tipRect_ = lr;
 }
 
 // The tiles, cols x rows per page; pages slide sideways. Tiles glide to new

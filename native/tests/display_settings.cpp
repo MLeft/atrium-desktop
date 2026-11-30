@@ -143,6 +143,13 @@ void CheckSettings()
     Require(Settings::FromJson(LR"({})", settings, parsed) && parsed.notifyFullscreen, "partial updates retain notifyFullscreen");
     Require(Settings::FromJson(LR"({"notifyFullscreen":"bad"})", settings, parsed) && parsed.notifyFullscreen,
             "malformed notifyFullscreen retains the current value");
+    Require(!Settings{}.clickWindowPicker && Settings::FromJson(LR"({})", Settings{}, parsed) && !parsed.clickWindowPicker,
+            "clickWindowPicker defaults to false");
+    settings.clickWindowPicker = true;
+    Require(Settings::FromJson(settings.ToJson(), Settings{}, parsed) && parsed.clickWindowPicker, "clickWindowPicker survives saving");
+    Require(Settings::FromJson(LR"({})", settings, parsed) && parsed.clickWindowPicker, "partial updates retain clickWindowPicker");
+    Require(Settings::FromJson(LR"({"clickWindowPicker":"bad"})", settings, parsed) && parsed.clickWindowPicker,
+            "malformed clickWindowPicker retains the current value");
 }
 
 void CheckStageDragMerge()
@@ -212,6 +219,12 @@ void CheckSettingsNormalization()
             "startupMode defaults to run");
     Require(Settings::FromJson(taskStartup.ToJson(), Settings{}, parsed) && parsed.startupMode == L"task", "startupMode task persists across round trip");
     Require(Settings::FromJson(LR"({"startupMode":"bogus"})", taskStartup, parsed) && parsed.startupMode == L"run", "invalid startupMode normalizes to run");
+
+    Settings spacing;
+    Require(Settings::FromJson(LR"({"iconSpacing":1})", Settings{}, parsed) && parsed.iconSpacing == 2, "iconSpacing clamps lower bound");
+    Require(Settings::FromJson(LR"({"iconSpacing":99})", Settings{}, parsed) && parsed.iconSpacing == 40, "iconSpacing clamps upper bound");
+    spacing.iconSpacing = 12.5;
+    Require(Settings::FromJson(spacing.ToJson(), Settings{}, parsed) && parsed.iconSpacing == 12.5, "iconSpacing survives saving");
 }
 
 void CheckExtrasSettings()

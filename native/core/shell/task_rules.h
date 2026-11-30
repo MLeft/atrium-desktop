@@ -149,6 +149,186 @@ inline bool IsWebApp(const std::wstring& aumid, const std::wstring& command)
     return id.find(L"_crx_") != std::wstring::npos || cmd.find(L"--app-id=") != std::wstring::npos || cmd.find(L"--app=") != std::wstring::npos;
 }
 
+inline std::wstring TrimWs(std::wstring_view s)
+{
+    size_t start = 0;
+    while (start < s.size() && (s[start] == L' ' || s[start] == L'\t' || s[start] == L'\r' || s[start] == L'\n'))
+        ++start;
+    size_t end = s.size();
+    while (end > start && (s[end - 1] == L' ' || s[end - 1] == L'\t' || s[end - 1] == L'\r' || s[end - 1] == L'\n'))
+        --end;
+    return std::wstring(s.substr(start, end - start));
+}
+
+inline bool SplitCommandLine(const std::wstring& command, std::wstring& exe, std::wstring& args)
+{
+    exe.clear();
+    args.clear();
+    const std::wstring trimmed = TrimWs(command);
+    if (trimmed.empty())
+        return false;
+    if (trimmed.front() == L'"') {
+        const size_t close = trimmed.find(L'"', 1);
+        if (close == std::wstring::npos) {
+            exe = TrimWs(std::wstring_view(trimmed).substr(1));
+            return !exe.empty();
+        }
+        exe = TrimWs(std::wstring_view(trimmed).substr(1, close - 1));
+        args = TrimWs(std::wstring_view(trimmed).substr(close + 1));
+        return !exe.empty();
+    }
+    const size_t space = trimmed.find_first_of(L" \t");
+    if (space == std::wstring::npos) {
+        exe = trimmed;
+        return !exe.empty();
+    }
+    exe = trimmed.substr(0, space);
+    args = TrimWs(std::wstring_view(trimmed).substr(space + 1));
+    return !exe.empty();
+}
+
+inline bool ParseIconResource(const std::wstring& resource, std::wstring& path, int& index)
+{
+    path.clear();
+    index = 0;
+    std::wstring trimmed = TrimWs(resource);
+    if (trimmed.empty())
+        return false;
+    auto stripQuotes = [](std::wstring s) {
+        s = TrimWs(s);
+        if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"')
+            s = TrimWs(std::wstring_view(s).substr(1, s.size() - 2));
+        return s;
+    };
+    const size_t comma = trimmed.rfind(L',');
+    if (comma != std::wstring::npos && comma + 1 < trimmed.size()) {
+        const std::wstring tail = TrimWs(std::wstring_view(trimmed).substr(comma + 1));
+        if (!tail.empty()) {
+            size_t pos = (tail.front() == L'-') ? 1 : 0;
+            bool numeric = pos < tail.size();
+            for (; pos < tail.size(); ++pos) {
+                if (tail[pos] < L'0' || tail[pos] > L'9') {
+                    numeric = false;
+                    break;
+                }
+            }
+            if (numeric) {
+                long long parsed = 0;
+                const bool neg = tail.front() == L'-';
+                for (size_t i = neg ? 1 : 0; i < tail.size(); ++i)
+                    parsed = parsed * 10 + (tail[i] - L'0');
+                index = static_cast<int>(neg ? -parsed : parsed);
+                trimmed.resize(comma);
+            }
+        }
+    }
+    path = stripQuotes(std::move(trimmed));
+    return !path.empty();
+}
+
+inline std::wstring NormalizePathLower(std::wstring s)
+{
+    for (wchar_t& ch : s) {
+        if (ch == L'/')
+            ch = L'\\';
+    }
+    return Lower(std::move(s));
+}
+
+inline size_t PathComponentCount(std::wstring_view lowerPath)
+{
+    size_t components = 0;
+    for (size_t i = 0; i < lowerPath.size();) {
+        while (i < lowerPath.size() && lowerPath[i] == L'\\')
+            ++i;
+        if (i >= lowerPath.size())
+            break;
+        ++components;
+        while (i < lowerPath.size() && lowerPath[i] != L'\\')
+            ++i;
+    }
+    return components;
+}
+
+inline std::wstring WpsVersionRoot(const std::wstring& lowerPath, const std::wstring& stem)
+{
+    if (stem != L"wps" && stem != L"wpsoffice")
+        return {};
+    const size_t officePos = lowerPath.find(L"\\office6\\");
+    if (officePos == std::wstring::npos || officePos == 0)
+        return {};
+    const size_t verSlash = lowerPath.rfind(L'\\', officePos - 1);
+    if (verSlash == std::wstring::npos || verSlash == 0)
+        return {};
+    const std::wstring root = lowerPath.substr(0, verSlash);
+    return PathComponentCount(root) >= 2 ? root : std::wstring{};
+}
+
+inline bool IsLauncherWrapperStem(std::wstring_view stem)
+{
+    constexpr std::array<const wchar_t*, 8> kExact = {L"launcher", L"start", L"startup", L"update", L"updater", L"bootstrap", L"boot", L"loader"};
+    if (std::ranges::any_of(kExact, [&](const wchar_t* exact) { return stem == exact; }))
+        return true;
+    constexpr std::array<const wchar_t*, 3> kSuffixes = {L"_launcher", L"-launcher", L"launcher"};
+    return std::ranges::any_of(kSuffixes, [&](const wchar_t* suffix) {
+        const std::wstring_view sv(suffix);
+        return stem.size() > sv.size() + 1 && stem.ends_with(sv);
+    });
+}
+
+inline bool IsAuxiliaryProcessStem(std::wstring_view stem)
+{
+    constexpr std::array<const wchar_t*, 9> kTokens = {L"crash", L"uninst", L"update", L"helper", L"daemon", L"service", L"cloudsvr", L"installer", L"setup"};
+    return std::ranges::any_of(kTokens, [&](const wchar_t* token) { return stem.find(token) != std::wstring_view::npos; });
+}
+
+inline bool IsInSubdirectory(std::wstring_view parentExeLower, std::wstring_view childExeLower)
+{
+    const size_t parentSlash = parentExeLower.find_last_of(L'\\');
+    if (parentSlash == std::wstring_view::npos)
+        return false;
+    const std::wstring_view parentDir = parentExeLower.substr(0, parentSlash + 1);
+    return childExeLower.starts_with(parentDir) && childExeLower.find(L'\\', parentDir.size()) != std::wstring_view::npos;
+}
+
+inline bool StemsSharePrefix(std::wstring_view stemA, std::wstring_view stemB, size_t minPrefixLen = 4)
+{
+    return (stemA.size() >= minPrefixLen && stemB.starts_with(stemA)) || (stemB.size() >= minPrefixLen && stemA.starts_with(stemB));
+}
+
+inline bool PinMatchesSubdirLauncherExe(const std::wstring& pinExePath, const std::wstring& winExePath)
+{
+    if (pinExePath.empty() || winExePath.empty())
+        return false;
+    const std::wstring pinLower = NormalizePathLower(pinExePath);
+    const std::wstring winLower = NormalizePathLower(winExePath);
+    const std::wstring pinStem = FileStem(pinLower);
+    const std::wstring winStem = FileStem(winLower);
+    const size_t pinSlash = pinLower.find_last_of(L'\\');
+    const size_t winSlash = winLower.find_last_of(L'\\');
+    if (pinSlash != std::wstring::npos && winSlash != std::wstring::npos) {
+        const std::wstring_view pinDir(pinLower.data(), pinSlash + 1);
+        const std::wstring_view winDir(winLower.data(), winSlash + 1);
+        if (IsInSubdirectory(pinLower, winLower)) {
+            if (pinStem == L"ksolaunch" && (winStem == L"wps" || winStem == L"wpsoffice" || winStem == L"et" || winStem == L"wpp" || winStem == L"wpspdf"))
+                return true;
+            if (StemsSharePrefix(pinStem, winStem))
+                return true;
+            if (PathComponentCount(pinDir) >= 3 && IsLauncherWrapperStem(pinStem) && !IsAuxiliaryProcessStem(winStem))
+                return true;
+        }
+        if (pinDir == winDir && PathComponentCount(pinDir) >= 3 && winStem.size() >= 4 && pinStem.starts_with(winStem)) {
+            const std::wstring_view suffix(pinStem.data() + winStem.size(), pinStem.size() - winStem.size());
+            constexpr std::array<const wchar_t*, 6> kAllowed = {L"launcher", L"_launcher", L"-launcher", L"start", L"loader", L"updater"};
+            if (std::ranges::any_of(kAllowed, [&](const wchar_t* allowed) { return suffix == allowed; }))
+                return true;
+        }
+    }
+    const std::wstring pinRoot = WpsVersionRoot(pinLower, pinStem);
+    const std::wstring winRoot = WpsVersionRoot(winLower, winStem);
+    return !pinRoot.empty() && pinRoot == winRoot;
+}
+
 inline bool IsTaskbarWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool hasOwner, bool iconic, LONG width, LONG height)
 {
     if ((exStyle & WS_EX_TRANSPARENT) && (exStyle & WS_EX_LAYERED))
@@ -322,6 +502,10 @@ inline bool OffscreenBelongsToMonitor(HMONITOR windowNearestMonitor, HMONITOR no
         return windowNearestMonitor == targetMonitor;
     return (normalNearestMonitor ? normalNearestMonitor : primaryMonitor) == targetMonitor;
 }
+
+// A left click on an app's taskbar button: with several windows it presents their picker, so the user
+// chooses the window there (as the Windows taskbar does), instead of one being brought forward in turn.
+inline bool ClickOpensWindowPicker(size_t windowCount) { return windowCount > 1; }
 
 inline void FilterWindowsToMonitor(std::vector<HWND>& windows, HMONITOR targetMonitor)
 {

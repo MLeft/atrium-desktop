@@ -1,11 +1,8 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Windows.Storage;
-using Windows.Storage.Pickers;
 using Windows.UI;
 
 namespace Atrium.Settings;
@@ -13,58 +10,31 @@ namespace Atrium.Settings;
 // Administrator privileges card in Settings -> System, core connection/lifecycle, and external settings sync.
 public sealed partial class MainWindow
 {
-    private TextBlock? _adminStatus;
-    private Button? _adminButton;
-    private bool _adminBuilt;
+    private bool _adminHooked, _coreExitDenied, _systemClosedHooked;
+    private CoreClient.NativeProcessWaitHandle? _coreProcessHandle;
+    private RegisteredWaitHandle? _coreExitWait;
+    private CancellationTokenSource? _lifecycleCts;
+
+    private void HookSystemClosed()
+    {
+        if (_systemClosedHooked) return;
+        _systemClosedHooked = true;
+        Closed += (_, _) =>
+        {
+            _lifecycleCts?.Cancel();
+            _lifecycleCts?.Dispose();
+            _lifecycleCts = null;
+            DetachCoreProcess();
+        };
+    }
 
     private void EnsureAdminCard()
     {
-        if (!_adminBuilt)
+        HookSystemClosed();
+        if (!_adminHooked)
         {
-            _adminBuilt = true;
-            var header = new TextBlock
-            {
-                Text = Loc.T("Administrator privileges"),
-                Style = (Style)Application.Current.Resources["SectionStyle"],
-            };
-            var title = new TextBlock
-            {
-                Text = Loc.T("Run as administrator"),
-                Style = (Style)Application.Current.Resources["RowTitleStyle"],
-            };
-            var note = new TextBlock
-            {
-                Text = Loc.T("Manage elevated apps in Stage Manager, previews and tray. Prompts UAC; Explorer cannot drag onto an elevated taskbar."),
-                Style = (Style)Application.Current.Resources["RowNoteStyle"],
-                TextWrapping = TextWrapping.Wrap,
-            };
-            _adminStatus = new TextBlock
-            {
-                Style = (Style)Application.Current.Resources["RowNoteStyle"],
-                Margin = new Thickness(0, 4, 0, 0),
-            };
-            _adminButton = new Button
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                MinWidth = 140,
-            };
-            _adminButton.Click += OnRestartAsAdminClick;
-
-            var left = new StackPanel { Spacing = 4, Children = { title, note, _adminStatus } };
-            var grid = new Grid { ColumnSpacing = 16 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(left, 0);
-            Grid.SetColumn(_adminButton, 1);
-            grid.Children.Add(left);
-            grid.Children.Add(_adminButton);
-
-            var card = new Border
-            {
-                Style = (Style)Application.Current.Resources["TileStyle"],
-                Child = grid,
-            };
-            MainSystem.Sections.Children.Add(new StackPanel { Children = { header, card } });
+            _adminHooked = true;
+            MainSystem.AdminActionClicked += OnAdminActionClick;
         }
         RefreshAdminCard();
     }
@@ -73,30 +43,34 @@ public sealed partial class MainWindow
     {
         _coreProcess?.Dispose();
         _coreProcess = null;
+        _coreExitWait?.Unregister(null);
+        _coreExitWait = null;
+        _coreProcessHandle?.Dispose();
+        _coreProcessHandle = null;
+        _coreExitDenied = false;
     }
+
+    private CorePrivilegeInfo CurrentPrivilegeInfo() =>
+        new(_client.CoreElevated, _client.PrivilegeMode, _client.CanDeElevate);
 
     private void RefreshAdminCard()
     {
-        if (_adminStatus == null || _adminButton == null) return;
-        bool running = _client.Connected;
-        bool elevated = running && _client.CoreElevated;
-        bool canRun = CoreClient.CoreExe() != null && !_coreChanging;
-        _adminStatus.Text = elevated ? Loc.T("Running as administrator")
-            : running ? Loc.T("Running as standard user")
-            : Loc.T("Atrium is not running");
-        _adminButton.Content = elevated ? Loc.T("Running as administrator")
-            : running ? Loc.T("Restart as administrator")
-            : Loc.T("Start as administrator");
-        _adminButton.IsEnabled = canRun && !elevated;
+        var model = CoreClient.GetAdminCardState(_client.Connected, CurrentPrivilegeInfo(), CoreClient.CoreExe() != null, _coreChanging);
+        MainSystem.UpdateAdminCard(model);
     }
 
-    private async Task<bool> WaitForCoreExitAsync(string exe, bool sentPipeQuit)
+    private async Task<bool> WaitForCoreExitAsync(string exe, bool sentPipeQuit, int oldPid)
     {
-        if (sentPipeQuit)
+        if (sentPipeQuit && _coreProcessHandle != null)
+        {
+            if (await CoreClient.WaitForProcessExitAsync(_coreProcessHandle, 6000)) return true;
+        }
+        else if (sentPipeQuit && _coreExitDenied && oldPid > 0)
         {
             for (int i = 0; i < 40; i++)
             {
-                if (_coreProcess == null || _coreProcess.HasExited) return true;
+                int? activePid = await _client.PingLifecyclePidAsync(300);
+                if (activePid == null || activePid != oldPid) return true;
                 await Task.Delay(150);
             }
         }
@@ -108,7 +82,53 @@ public sealed partial class MainWindow
         return quit.ExitCode == 0;
     }
 
-    private async void OnRestartAsAdminClick(object sender, RoutedEventArgs e)
+    private async void OnAdminActionClick(object sender, RoutedEventArgs e)
+    {
+        var model = CoreClient.GetAdminCardState(_client.Connected, CurrentPrivilegeInfo(), CoreClient.CoreExe() != null, _coreChanging);
+        if (model.Action is AdminCardAction.StartAsAdmin or AdminCardAction.RestartAsAdmin)
+            await RestartAsAdminUiAsync();
+        else if (model.Action == AdminCardAction.RestartAsStandard)
+            await RestartAsStandardUiAsync();
+    }
+
+    private async Task RestartAsStandardUiAsync()
+    {
+        if (_coreChanging || !_client.Connected || !_client.CoreElevated || !_client.CanDeElevate) return;
+        if (_session.HasUnsavedChanges && !await SaveAsync()) return;
+
+        HookSystemClosed();
+        _coreChanging = true;
+        RefreshAdminCard();
+        CoreSwitch.IsEnabled = false;
+        HideStatus();
+        _lifecycleCts?.Cancel();
+        _lifecycleCts?.Dispose();
+        _lifecycleCts = new CancellationTokenSource();
+        try
+        {
+            var result = await _client.RestartAsStandardAsync(_lifecycleCts.Token);
+            if (_updatesClosed) return;
+            if (result.Reconnected) await SyncConnectedStateAsync();
+            if (result.Succeeded)
+            {
+                WatchCore();
+                ShowMessage(InfoBarSeverity.Success, Loc.T("Standard user mode active"),
+                    Loc.T("Atrium is now running as a standard user."));
+            }
+            else if (result.Error != null)
+            {
+                ShowMessage(result.Reconnected ? InfoBarSeverity.Warning : InfoBarSeverity.Error,
+                    Loc.T("Could not restart as standard user"), result.Error);
+            }
+        }
+        finally
+        {
+            FinishCoreChange(watch: true);
+            RefreshAdminCard();
+        }
+    }
+
+    private async Task RestartAsAdminUiAsync()
     {
         if (_coreChanging || (_client.Connected && _client.CoreElevated)) return;
         string? exe = CoreClient.CoreExe();
@@ -266,14 +286,15 @@ public sealed partial class MainWindow
     private void ShowStatus(bool connected)
     {
         StatusDot.Fill = connected ? RunningBrush : IdleBrush;
+        bool alive = CoreClient.IsProcessRunning(_coreProcessHandle);
         _updatingCoreSwitch = true;
-        CoreSwitch.IsOn = connected || (_coreProcess != null && !_coreProcess.HasExited);
+        CoreSwitch.IsOn = connected || alive;
         _updatingCoreSwitch = false;
         CoreSwitch.IsEnabled = !_coreChanging && CoreClient.CoreExe() != null;
         if (!_coreChanging)
         {
             StatusMessage.Text = connected ? Loc.T("Running") : _client.ConnectionError ??
-                (_coreProcess != null && !_coreProcess.HasExited
+                (alive
                     ? Loc.T("The core is still running; the settings connection closed")
                     : Loc.T("Closed; Windows' taskbar is back"));
         }
@@ -291,48 +312,33 @@ public sealed partial class MainWindow
         finally { _dialog = null; }
     }
 
-    // An app (.exe or .lnk) the user picks; null when cancelled. Windows shows no picker to an
-    // unpackaged app run as administrator.
-    private async Task<StorageFile?> PickProgramAsync()
-    {
-        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        picker.FileTypeFilter.Add(".exe");
-        picker.FileTypeFilter.Add(".lnk");
-        try { return await picker.PickSingleFileAsync(); }
-        catch (COMException)
-        {
-            ShowMessage(InfoBarSeverity.Warning, Loc.T("The file picker is unavailable"),
-                Loc.T("Windows does not show it to apps run as administrator. Open the settings without administrator rights."));
-            return null;
-        }
-    }
+    // An app (.exe or .lnk) the user picks; null when cancelled.
+    private Task<string?> PickProgramAsync() =>
+        Task.FromResult(NativeFileDialog.PickProgram(WinRT.Interop.WindowNative.GetWindowHandle(this), Loc.T("Apps"), App.LogCrash));
 
     // Follow the process exit event rather than polling the pipe while the settings window is idle.
     private void WatchCore()
     {
+        HookSystemClosed();
         if (_updatesClosed) return;
-        if (!_client.Connected && _coreProcess != null && !_coreProcess.HasExited) return;
-        _coreProcess?.Dispose();
-        _coreProcess = null;
+        if (!_client.Connected && CoreClient.IsProcessRunning(_coreProcessHandle)) return;
+        DetachCoreProcess();
         if (!_client.Connected || _updatesClosed) return;
-        try
+        var handle = CoreClient.TryOpenProcessHandle(_client.ProcessId, out bool accessDenied);
+        if (handle == null)
         {
-            var process = Process.GetProcessById(_client.ProcessId);
-            _coreProcess = process;
-            process.Exited += (_, _) => DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_coreProcess != process)
-                    return;
-                _client.Disconnect(coreStopped: true);
-                _coreProcess.Dispose();
-                _coreProcess = null;
-                ShowStatus(false);
-            });
-            process.EnableRaisingEvents = true;
+            if (accessDenied) { _coreExitDenied = true; return; }
+            _client.Disconnect(coreStopped: true);
+            return;
         }
-        catch (System.ComponentModel.Win32Exception) { DetachCoreProcess(); }
-        catch (ArgumentException) { _client.Disconnect(coreStopped: true); }
+        _coreProcessHandle = handle;
+        _coreExitWait = ThreadPool.RegisterWaitForSingleObject(handle, (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(_coreProcessHandle, handle)) return;
+            _client.Disconnect(coreStopped: true);
+            DetachCoreProcess();
+            ShowStatus(false);
+        }), null, Timeout.Infinite, executeOnlyOnce: true);
     }
 
     private async void OnCoreToggled(object sender, RoutedEventArgs e)
@@ -354,10 +360,11 @@ public sealed partial class MainWindow
             }
             else
             {
+                int oldPid = _client.ProcessId;
                 bool sentQuit = _client.Connected && await _client.QuitCoreAsync();
                 _client.Disconnect();
                 WatchCore();
-                if (!await WaitForCoreExitAsync(exe, sentQuit))
+                if (!await WaitForCoreExitAsync(exe, sentQuit, oldPid))
                     throw new InvalidOperationException(Loc.T("Atrium has not quit yet. Try again later."));
                 _client.Disconnect(coreStopped: true);
             }

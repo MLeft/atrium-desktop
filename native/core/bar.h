@@ -19,6 +19,7 @@
 #include "near_hover.h"
 #include "render/bar_painter.h"
 #include "render/capture_policy.h"
+#include "render/genie_renderer.h"
 #include "render/glass_panel.h"
 #include "settings.h"
 #include "shell/task_model.h"
@@ -30,6 +31,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -46,7 +48,7 @@ class Surface;
 // Every Atrium window's capture exclusion again (remote-control mode changed). UI thread.
 void RefreshCaptureExclusion();
 
-class Bar : public GlassHost {
+class Bar : public GlassHost, public GenieHost {
 public:
     // debugCapturable: development only. Leaves the bar visible to screen capture
     // and freezes the backdrop after the first frame so the glass never samples
@@ -95,12 +97,25 @@ public:
     RECT EntryRect(const std::wstring& key) const;
     // Screen rectangle of the glass shape.
     RECT BarRect() const;
+    RECT WindowRect() const { return window_; }
+    uint64_t DropBarId() const { return dropId_; }
+    RECT DropBarRect() const;
+    bool ApplyRemoteFileDragOver(POINT screen, std::wstring& keyOut);
+    void ApplyRemoteFileDragLeave();
+    void ApplyRemoteDropFiles(const std::wstring& key, const std::vector<std::wstring>& files);
     BarEdge Edge() const { return edge_; }
     // The window that had the foreground before a click on the logo activated the bar.
     HWND PreviousForeground() const { return previousForeground_; }
     bool Seen() const { return visible_ && !tucked_; } // on screen, not tucked away
     // Glass layers of popup windows (GlassHost).
     void SetPanel(const GlassPanel& panel) override;
+    // Hardware Genie overlay (UI thread).
+    HWND OverlayAnchorHwnd() const override { return visual_; }
+    void SetGenieOverlay(HWND hwnd, uint64_t epoch) override;
+    void SubmitGenieFlights(GenieSceneSnapshot scene) override;
+    void SubmitBarGenieOverlay(GenieSceneSnapshot scene);
+    void ClearGenieFlights() override;
+    std::function<void(const GenieSceneSnapshot&, std::vector<RECT>&)> onGenieScene;
     // Signals the render thread to stop without waiting.
     void SignalStopRendering();
     // Waits (at most `timeoutMs`) for a signaled render thread while pumping UI messages.
@@ -146,8 +161,9 @@ public:
     std::function<void()> onCloseRequest; // WM_CLOSE on a bar window (taskkill, logoff)
     // True while a popup opened from the bar is open: an auto-hidden bar stays up.
     std::function<bool()> keepShown;
-    // The pointer rests on an app with windows: preview them above `anchor` (screen px: the icon's
-    // centre, the top of the magnified icons); onPreviewLeave when it moves off, onPreviewClose on a press.
+    // The pointer rests on an app with windows, or its icon is clicked while it has several: preview
+    // them above `anchor` (screen px: the icon's centre, the top of the magnified icons);
+    // onPreviewLeave when it moves off, onPreviewClose on a press.
     std::function<void(const std::wstring& key, const std::vector<HWND>& windows, POINT anchor)> onPreview;
     std::function<void()> onPreviewLeave;
     std::function<void()> onPreviewClose;
@@ -156,6 +172,7 @@ public:
     std::function<void()> onInteract = [] {}; // this display owns the next popup
     std::function<void()> onItemsChanged = [] {}; // keep an open preview filtered after a window crosses displays
     std::function<void()> onTuckChanged = [] {};  // auto-hide tucked the bar away or brought it up
+    std::function<void()> onDropLayoutChanged = [] {}; // drop target rect, visibility, or tuck changed
 
 private:
     static constexpr UINT WM_BAR_LAYOUT = WM_APP + 0x71; // defer DPI relayout until SetWindowPos returns
@@ -225,6 +242,8 @@ private:
     void UpdateTooltips();   // refreshes the text of a visible tooltip
     void HideTooltip();
     void ShowTooltip();      // above the hovered item, after a short delay
+    bool ClickShowsWindowPicker(const std::wstring& key) const; // several windows: its click presents them
+    bool ShowPreviewFor(const std::wstring& key); // the app's windows above its icon; false when it has none
     std::wstring TooltipText(const std::wstring& key) const;
     void ClickEntry(const std::wstring& key);
     // The right-hand group (Relayout): each entry from the bar's end leftwards, and the metrics they share.
@@ -251,6 +270,7 @@ private:
     std::unique_ptr<GlassRenderer> TryCreatePanelGlass(const Gpu& gpu, HWND hwnd, int width, int height, bool desktop) const;
     void RenderThread();
     SessionEnd RenderSession();
+    void NotifyGenieDeviceLost();
     void SetRegion(bool extended); // input region: the shape, plus the room above it while magnified
     static void CALLBACK WinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD thread, DWORD time);
     void GuardStacking(const wchar_t* why);
@@ -269,6 +289,7 @@ private:
     void PlaceWindows(const RECT& win, bool shown);
 
     bool debugCapturable_ = false;
+    uint64_t dropId_ = 0;
     bool ShowOwnWindowsToCapture(bool visible); // render thread; waits for the UI thread
     HWND visual_ = nullptr;
     HWND input_ = nullptr;
@@ -365,6 +386,11 @@ private:
     std::mutex lock_;
     Snapshot snapshot_;
     std::atomic<uint64_t> publishSeq_{0};
+    std::mutex genieLock_;
+    GenieSceneSnapshot genieScene_;
+    std::atomic<uint64_t> genieSeq_{0};
+    HWND genieOverlay_ = nullptr;
+    uint64_t genieEpoch_ = 0;
     HANDLE wake_ = nullptr;  // snapshot changed
     HANDLE quit_ = nullptr;
     HANDLE frame_ = nullptr; // a capture frame arrived

@@ -310,8 +310,9 @@ void ControlCenter::PaintSlider(Canvas& c, const Theme& t, D2D1_RECT_F card, con
     c.Fill(fill, r, dim ? Alpha(t.text, 0.45f) : Alpha(t.text, 0.9f));
     const bool halo = c.halo;
     c.halo = false;
-    // The symbol sits on the fill: the glass's side of the ink.
-    const D2D1_COLOR_F onFill = t.light ? D2D1::ColorF(1, 1, 1, 0.97f) : D2D1::ColorF(0.07f, 0.07f, 0.09f, 0.97f);
+    // The symbol sits on the fill: the local glass's side of the ink.
+    const bool darkFill = c.DarkAt(fill) >= 0.5f;
+    const D2D1_COLOR_F onFill = darkFill ? D2D1::ColorF(1, 1, 1, 0.97f) : D2D1::ColorF(0.07f, 0.07f, 0.09f, 0.97f);
     const D2D1_RECT_F g = D2D1::RectF(track.left + 2, track.top, track.left + th + 2, track.bottom);
     c.Glyph(glyph, g, 11, onFill);
     c.halo = halo;
@@ -387,11 +388,15 @@ void ControlCenter::PaintWifi(Canvas& c, const Theme& t, D2D1_RECT_F card)
     const bool on = !radiosRead_ || radios_.wifiOn;
     if (!on || networks_.empty())
         PaintWifiEmpty(c, t, w, y);
-    const int maxRows = std::clamp(int((card.bottom - y - kFooter - 6) / kRowH), 1, kMaxRows);
+    const bool showLocPrompt = on && scanned_ && wifiListAccessDenied_ && !networks_.empty();
+    const int maxAvail = std::clamp(int((card.bottom - y - kFooter - 6) / kRowH), 1, kMaxRows);
+    const int maxRows = showLocPrompt ? std::max(0, maxAvail - 2) : maxAvail;
     for (int i = 0; on && i < maxRows && i < int(networks_.size()); ++i) {
         PaintWifiRow(c, t, networks_[size_t(i)], i, w, y);
         y += kRowH;
     }
+    if (showLocPrompt)
+        PaintWifiLocationPrompt(c, t, w, y);
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
     Link(c, t, L"netsettings", Tr(L"Network & Internet settings"), kPad - 4, w / 2 + 20, y, 0);
     Link(c, t, L"netlist", Tr(L"More Wi-Fi networks"), w / 2 + 28, w - kPad + 4, y, 2);
@@ -493,8 +498,9 @@ void ControlCenter::PaintSoundAppRow(Canvas& c, const Theme& t, const AudioApp& 
         c.Glyph(a.key == L"#system" ? L"\uE767" : L"\uE71D", icon, 14, a.muted ? t.faint : t.text);
     if (a.muted) {
         const D2D1_RECT_F badge = D2D1::RectF(icon.right - 10, icon.bottom - 10, icon.right + 4, icon.bottom + 4);
+        const bool darkBadge = c.DarkAt(badge) >= 0.5f;
         c.Circle((badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2, 7,
-                 t.light ? D2D1::ColorF(1, 1, 1, 0.95f) : D2D1::ColorF(0.1f, 0.1f, 0.12f, 0.95f));
+                 darkBadge ? D2D1::ColorF(1, 1, 1, 0.97f) : D2D1::ColorF(0.1f, 0.1f, 0.12f, 0.97f));
         c.Glyph(L"\uE74F", badge, 7.5f, t.text);
     }
     hits_.push_back({D2D1::RectF(icon.left - 4, icon.top - 4, icon.right + 4, icon.bottom + 4), mid});

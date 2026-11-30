@@ -187,7 +187,9 @@ void Bar::FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int 
     auto padFor = [&](int p) { return (m.barH - p) / 2 + Px(4, scale); }; // ends: plate gap plus a little air
     auto contentWidth = [&](int count, int p, int g, bool overflow) {
         int slots = count + (overflow ? 1 : 0);
-        int w = 2 * padFor(p) + p + 2 * g + (st.showLaunchpad ? p + g : 0); // logo (and Launchpad) and the air after it
+        const int leftCount = int(st.showStart) + int(st.showLaunchpad);
+        const int prefix = leftCount > 0 ? leftCount * p + (leftCount + 1) * g : 0;
+        int w = 2 * padFor(p) + prefix;                                    // logo / Launchpad and the air after
         w += slots ? slots * p + (slots - 1) * g : 0;                      // apps
         if (m.rightCount)
             w += 2 * m.sepGap + p * rightPlates + (m.showStatus ? statusExtra : 0) + m.clockW + m.deskW + (m.rightCount - 1) * g;
@@ -239,7 +241,9 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     m.barH = Px(st.height, s);
     m.icon = std::clamp(Px(st.iconSize, s), Px(12, s), m.barH - Px(16, s));
     m.plate = std::max(m.icon + Px(4, s), std::min(m.barH - Px(12, s), int(std::lround(m.icon * 1.55))));
-    m.gap = std::max(Px(4, s), int(std::lround(m.icon * 0.18)));
+    // The gap between plates is the user's (two to forty DIP); a bar with too many
+    // apps still tightens it before the plates, and only then overflows.
+    m.gap = std::max(Px(2, s), Px(st.iconSpacing, s));
     m.sepGap = Px(8, s);
     m.mag = float(std::clamp(st.magnify, 1.0, 2.0));
 
@@ -392,17 +396,20 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
     for (auto& e : right)
         e.left = rightSlot(e.width, e.shown);
     const int rightLeft = m.rightCount ? cursor + m.gap : m.insetX + m.barW - m.pad;
-    const int launchLeft = startLeft + m.plate + m.gap; // Launchpad, one slot right of the logo
-    const int appsMin = (settings_.showLaunchpad ? launchLeft : startLeft) + m.plate + 2 * m.gap;
+    const int launchLeft = settings_.showStart ? startLeft + m.plate + m.gap : startLeft;
+    const int leftCount = int(settings_.showStart) + int(settings_.showLaunchpad);
+    const int appsMin = leftCount > 0 ? startLeft + leftCount * m.plate + (leftCount + 1) * m.gap : startLeft;
     const int slots = m.shownApps + (m.overflow ? 1 : 0);
     const int appsW = slots ? slots * m.plate + (slots - 1) * m.gap : 0;
     // Apps are centred in the space between the logo and the separator (matters when autoWidth is off).
     const int appsLeft = appsMin + std::max(0, (rightLeft - 2 * m.groupGap - appsMin - appsW) / 2);
-    scene.extras.push_back(entry(kStartKey, startLeft, L""));
-    hits_.push_back({kStartKey, RECT{m.insetX, hitTop, (settings_.showLaunchpad ? launchLeft : appsMin) - m.gap / 2, hitBottom}});
+    if (settings_.showStart) {
+        scene.extras.push_back(entry(kStartKey, startLeft, L""));
+        hits_.push_back({kStartKey, RECT{m.insetX, hitTop, (settings_.showLaunchpad ? launchLeft : appsMin) - m.gap / 2, hitBottom}});
+    }
     if (settings_.showLaunchpad) {
         scene.extras.push_back(entry(kLaunchpadKey, launchLeft, L""));
-        hits_.push_back({kLaunchpadKey, RECT{launchLeft - m.gap / 2, hitTop, appsMin - m.gap / 2, hitBottom}});
+        hits_.push_back({kLaunchpadKey, RECT{settings_.showStart ? launchLeft - m.gap / 2 : m.insetX, hitTop, appsMin - m.gap / 2, hitBottom}});
     }
     // Icons are rendered for their magnified size, so they stay sharp when they grow.
     const int iconPx = int(std::lround(float(m.icon) * m.mag));
@@ -479,6 +486,7 @@ void Bar::ApplyLayout(const RelayoutTarget& target, const LayoutMetrics& m)
     if (target.monitorChanged)
         onMonitorChanged();
     onItemsChanged();
+    onDropLayoutChanged();
 }
 
 void Bar::Relayout()

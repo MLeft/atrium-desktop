@@ -7,10 +7,9 @@
 #include "localization.h"
 #include "log.h"
 #include "shell/quick_toggles.h"
+#include "shell/shell_launch.h"
 #include "shell/system_chrome.h"
 #include "ui/control_layout.h"
-
-#include <shellapi.h>
 
 #include <algorithm>
 
@@ -24,6 +23,16 @@ using control::kPad;
 using control::kRowH;
 using control::kTopH;
 using control::kW;
+
+void OpenControlUri(const wchar_t* uri)
+{
+    LaunchRequest req;
+    req.target = uri;
+    req.verb = L"open";
+    req.kind = LaunchTargetKind::Uri;
+    req.privilege = LaunchPrivilege::ShellDefault;
+    ShellLaunchAsync(std::move(req));
+}
 
 struct ModuleSpec {
     const wchar_t* id;
@@ -234,13 +243,13 @@ void ControlCenter::FlipModule(const std::wstring& id)
         if (!switched)
             Log(L"control: %s could not be switched %s", id.c_str(), want ? L"on" : L"off");
         if (id == L"airplane" && !switched)
-            ShellExecuteW(nullptr, L"open", L"ms-settings:network-airplanemode", nullptr, nullptr, SW_SHOWNORMAL);
+            OpenControlUri(L"ms-settings:network-airplanemode");
         std::optional<bool> now = ReadSwitch(id);
         // Plugged in, Windows keeps energy saver to its own switch (the threshold only counts on battery):
         // the threshold goes back and its settings page opens instead.
         if (id == L"energysaver" && want && now == false) {
             SetEnergySaver(false);
-            ShellExecuteW(nullptr, L"open", L"ms-settings:batterysaver", nullptr, nullptr, SW_SHOWNORMAL);
+            OpenControlUri(L"ms-settings:batterysaver");
         }
         PostResult(WM_CC_MODULES, [&] {
             if (!moduleSlot_)
@@ -320,7 +329,7 @@ bool ControlCenter::ActivateSubpage(const std::wstring& id)
     }
     if (id == L"locsettings") {
         Close();
-        ShellExecuteW(nullptr, L"open", L"ms-settings:privacy-location", nullptr, nullptr, SW_SHOWNORMAL);
+        OpenControlUri(L"ms-settings:privacy-location");
         return true;
     }
     if (id.starts_with(L"disconnect:")) {
@@ -336,7 +345,7 @@ bool ControlCenter::ActivateSubpage(const std::wstring& id)
         WifiNetwork n = networks_[i];
         if (n.profile.empty()) {
             Close();
-            ShellExecuteW(nullptr, L"open", L"ms-availablenetworks:", nullptr, nullptr, SW_SHOWNORMAL);
+            OpenControlUri(L"ms-availablenetworks:");
         } else {
             WifiOp(n, true, 4000);
             scanning_ = true;
@@ -345,6 +354,19 @@ bool ControlCenter::ActivateSubpage(const std::wstring& id)
         return true;
     }
     return false;
+}
+
+void ControlCenter::PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y)
+{
+    c.Text(Tr(L"Location access is needed to list Wi-Fi networks"), D2D1::RectF(kPad, y, w - kPad, y + kRowH), 12.5f, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 1,
+           true);
+    y += kRowH;
+    const D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
+    if (float hv = Hover(c, L"locsettings", hover_ == L"locsettings"); hv > 0.001f)
+        c.Fill(row, (row.bottom - row.top) / 2, Alpha(pressed_ == L"locsettings" ? t.press : t.hover, hv));
+    c.Text(Tr(L"Open location settings"), D2D1::RectF(row.left + 12, row.top, row.right - 12, row.bottom), 13, t.accent, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+    hits_.push_back({row, L"locsettings"});
+    y += kRowH;
 }
 
 void ControlCenter::PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y)
@@ -357,15 +379,9 @@ void ControlCenter::PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y)
         message(Tr(L"Wi-Fi is off"));
     else if (!scanned_)
         message(Tr(L"Searching for networks…"));
-    else if (wifiStatus_ == WifiListStatus::AccessDenied) {
-        message(Tr(L"Location access is needed to list Wi-Fi networks"));
-        D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
-        if (float hv = Hover(c, L"locsettings", hover_ == L"locsettings"); hv > 0.001f)
-            c.Fill(row, (row.bottom - row.top) / 2, Alpha(pressed_ == L"locsettings" ? t.press : t.hover, hv));
-        c.Text(Tr(L"Open location settings"), D2D1::RectF(row.left + 12, row.top, row.right - 12, row.bottom), 13, t.accent, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
-        hits_.push_back({row, L"locsettings"});
-        y += kRowH;
-    } else
+    else if (wifiStatus_ == WifiListStatus::AccessDenied)
+        PaintWifiLocationPrompt(c, t, w, y);
+    else
         message(Tr(wifiStatus_ == WifiListStatus::Error ? L"Could not read Wi-Fi networks" : L"No Wi-Fi networks found"));
 }
 

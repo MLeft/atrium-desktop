@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -44,6 +45,58 @@ WindowPicture Smaller(const WindowPicture& picture, int largeMax);
 // at size `tw` x `th`, preserving legacy area-average math without full-image temp buffers.
 WindowPicture BuildWindowPictureFromBgra(const uint8_t* src, int sw, int sh, int stride, int tw, int th, float radius, bool shadow = true);
 
+struct WindowSnapshotKey {
+    HWND window = nullptr;
+    DWORD pid = 0;
+    FILETIME creationTime{};
+    uint64_t generation = 0;
+};
+
+// Queries the owning process PID and creation time for `window` to guard against recycled HWND reuse.
+bool QueryWindowSnapshotKey(HWND window, uint64_t generation, WindowSnapshotKey& out);
+
+// Verifies a snapshot's request-time HWND identity still matches the live window before caching.
+inline bool SnapshotMatchesLiveIdentity(const WindowSnapshotKey& captured, const WindowSnapshotKey& live)
+{
+    return captured.pid != 0 && live.pid != 0 && captured.pid == live.pid && CompareFileTime(&captured.creationTime, &live.creationTime) == 0 &&
+           (!captured.window || !live.window || captured.window == live.window);
+}
+
+// Bounded-byte LRU cache of large window snapshots keyed by HWND, PID, and process creation time.
+class WindowPictureCache {
+public:
+    static constexpr size_t kDefaultMaxBytes = 64ULL * 1024ULL * 1024ULL;
+
+    struct Entry {
+        WindowSnapshotKey key;
+        RECT frame{};
+        std::shared_ptr<const WindowPicture> picture;
+        size_t byteSize = 0;
+        uint64_t lastUsedSeq = 0;
+    };
+
+    explicit WindowPictureCache(size_t maxBytes = kDefaultMaxBytes);
+
+    bool Put(const WindowSnapshotKey& key, const RECT& frame, std::shared_ptr<const WindowPicture> picture);
+    const Entry* Find(HWND window, DWORD pid, FILETIME creationTime, uint64_t minGeneration = 0);
+    bool Touch(HWND window, DWORD pid, FILETIME creationTime);
+    bool Erase(HWND window);
+    void Clear();
+
+    size_t TotalBytes() const { return totalBytes_; }
+    size_t Count() const { return entries_.size(); }
+    size_t MaxBytes() const { return maxBytes_; }
+    void SetMaxBytes(size_t maxBytes);
+
+private:
+    void EvictToBudget();
+
+    size_t maxBytes_ = kDefaultMaxBytes;
+    size_t totalBytes_ = 0;
+    uint64_t nextSeq_ = 0;
+    std::unordered_map<HWND, Entry> entries_;
+};
+
 class WindowSnapshots {
 public:
     // Results are announced with `message` posted to `notify`, then Take()n.
@@ -60,18 +113,20 @@ public:
     void SignalStop();
     bool WaitStop(DWORD timeoutMs) const;
     struct Result {
-        HWND window;
+        HWND window = nullptr;
         WindowPicture picture;
         WindowPicture large; // ok only if asked for and taken
         unsigned shrinkGen = 0;
+        WindowSnapshotKey key{};
     };
     std::vector<Result> Take();
 
 private:
     struct Job {
-        HWND window;
-        int maxWidth, maxHeight, largeMax;
-        float radius;
+        HWND window = nullptr;
+        int maxWidth = 0, maxHeight = 0, largeMax = 0;
+        float radius = 0.0f;
+        WindowSnapshotKey key{};
     };
     struct ShrinkJob {
         HWND window = nullptr;

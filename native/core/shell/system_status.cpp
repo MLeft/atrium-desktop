@@ -9,6 +9,7 @@
 #include "localization.h"
 #include "log.h"
 #include "shell/quick_toggles.h"
+#include "shell/shell_launch.h"
 #include "shell/wifi.h"
 #include "../posted.h"
 
@@ -18,7 +19,6 @@
 #include <mmdeviceapi.h>
 #include <netlistmgr.h>
 #include <powrprof.h>
-#include <shellapi.h>
 
 #include <winrt/base.h>
 
@@ -220,6 +220,23 @@ void QueryNetwork(SystemStatus& s)
     } else if (err != NO_ERROR) {
         Log(L"status: GetIfTable2 failed (%lu)", err);
     }
+    const auto wifi = QueryConnectedWifi();
+    const auto metrics = DefaultRouteMetrics();
+    for (const WifiConnection& w : wifi) {
+        bool matched = false;
+        for (size_t i = 0; i < s.links.size(); ++i) {
+            if (s.links[i].kind == NetworkLink::Kind::Wifi && IsEqualGUID(guids[i], w.interfaceGuid)) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            NET_LUID luid{};
+            ConvertInterfaceGuidToLuid(&w.interfaceGuid, &luid);
+            s.links.push_back({NetworkLink::Kind::Wifi, luid.Value, L"Wi-Fi", w.ssid, false, false, w.signal});
+            guids.push_back(w.interfaceGuid);
+        }
+    }
     bool online = false, connected = false;
     std::wstring globalNet;
     std::vector<NlmAdapter> nlm;
@@ -228,8 +245,6 @@ void QueryNetwork(SystemStatus& s)
         DeriveNetworkStatus(s, online, connected, globalNet, QueryWifi());
         return;
     }
-    const auto wifi = QueryConnectedWifi();
-    const auto metrics = DefaultRouteMetrics();
     std::vector<LinkRouteInfo> routes;
     for (size_t i = 0; i < s.links.size(); ++i) {
         NetworkLink& l = s.links[i];
@@ -266,8 +281,8 @@ void DeriveNetworkStatus(SystemStatus& s, bool globalOnline, bool globalConnecte
 {
     if (s.links.empty()) {
         s.online = globalOnline;
-        s.connected = globalConnected;
-        s.wifi = fallbackWifi.connected && s.connected;
+        s.connected = globalConnected || fallbackWifi.connected;
+        s.wifi = fallbackWifi.connected;
         s.signal = s.wifi ? fallbackWifi.signal : 0;
         s.network = s.wifi && !fallbackWifi.ssid.empty() && (globalNetwork.empty() || !s.online) ? fallbackWifi.ssid : globalNetwork;
         return;
@@ -588,15 +603,18 @@ PowerActionStatus ExecuteHibernateAction(DWORD* error)
         return PowerActionStatus::Unsupported;
     if (cap == HibernateCapability::NeedsEnable) {
         Log(L"power: hibernation is disabled; requesting elevation to enable and hibernate");
-        const std::wstring powercfg = SystemPowerCfgPath();
-        SHELLEXECUTEINFOW sei{sizeof(sei)};
-        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
-        sei.lpVerb = L"runas";
-        sei.lpFile = powercfg.c_str();
-        sei.lpParameters = L"/h on";
-        sei.nShow = SW_HIDE;
-        if (!ShellExecuteExW(&sei)) {
-            err = GetLastError();
+        LaunchRequest req;
+        req.target = SystemPowerCfgPath();
+        req.parameters = L"/h on";
+        req.verb = L"runas";
+        req.kind = LaunchTargetKind::Executable;
+        req.privilege = LaunchPrivilege::RequestElevation;
+        req.show = SW_HIDE;
+        req.noAsync = true;
+        req.captureProcess = true;
+        const LaunchResult launch = ShellLaunch(req, INFINITE);
+        if (launch.outcome != LaunchOutcome::Succeeded) {
+            err = launch.error;
             if (error)
                 *error = err;
             if (err == ERROR_CANCELLED) {
@@ -607,11 +625,11 @@ PowerActionStatus ExecuteHibernateAction(DWORD* error)
             return PowerActionStatus::ElevationFailed;
         }
         DWORD exitCode = 1;
-        if (sei.hProcess) {
-            const DWORD wait = WaitForSingleObject(sei.hProcess, 60000);
-            if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(sei.hProcess, &exitCode))
+        if (launch.process) {
+            const DWORD wait = WaitForSingleObject(launch.process, 60000);
+            if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(launch.process, &exitCode))
                 exitCode = 1;
-            CloseHandle(sei.hProcess);
+            CloseHandle(launch.process);
         }
         if (exitCode != 0) {
             if (error)

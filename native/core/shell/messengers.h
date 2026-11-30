@@ -6,7 +6,8 @@
 // in the tray) or its tray icon. Where its text is read (WeChat's chat list, Feishu's popup, QQ's
 // Windows notification) a card follows within moments. A flash no card followed (WeCom and
 // DingTalk publish nothing readable; WeChat in the tray before its window was ever opened) still
-// gets one: "WeChat · New message", as the reference notifiers do.
+// gets one: "WeChat · New message", as the reference notifiers do. QQ is excluded:
+// its continuing unread-icon flashes are not evidence of new messages; use actual Windows notices.
 #pragma once
 
 #include <windows.h>
@@ -15,6 +16,7 @@
 #include <cwctype>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -96,7 +98,7 @@ public:
     // True when this flash begins a burst (check Due/DueInstances after kWaitMs).
     bool Flash(Messenger m, ULONGLONG now, DWORD pid = 0)
     {
-        if (m == Messenger::None)
+        if (m == Messenger::None || m == Messenger::QQ)
             return false;
         State& s = state_[{m, pid}];
         const bool begins = !s.pending && (s.last == 0 || now - s.last >= kQuietMs);
@@ -181,4 +183,45 @@ struct MessengerSourceMeta {
     std::wstring program;
     std::wstring hostKey;
 };
+
+struct NoticeSourceSettings {
+    bool bar = true;
+    bool notifyListener = false;
+    bool notifyWeChat = false;
+    bool notifyQQ = false;
+    bool notifyFeishu = false;
+    bool notifyWeCom = false;
+    bool notifyDingTalk = false;
+};
+
+// Returns whether a messenger's own notification toggle (or Other apps for None) is on.
+inline bool MessengerEnabled(Messenger m, const NoticeSourceSettings& s)
+{
+    switch (m) {
+    case Messenger::WeChat: return s.notifyWeChat;
+    case Messenger::QQ: return s.notifyQQ;
+    case Messenger::Feishu: return s.notifyFeishu;
+    case Messenger::WeCom: return s.notifyWeCom;
+    case Messenger::DingTalk: return s.notifyDingTalk;
+    default: return s.notifyListener;
+    }
+}
+
+// Gates incoming cards by source and resolved messenger without cross-source leakage.
+inline bool NoticeSourceEnabled(std::wstring_view source, Messenger messenger, const NoticeSourceSettings& s)
+{
+    if (source == L"atrium")
+        return s.bar;
+    if (source == L"windows") {
+        if (messenger == Messenger::QQ)
+            return s.notifyQQ;
+        if (messenger != Messenger::None)
+            return s.notifyListener && MessengerEnabled(messenger, s);
+        return s.notifyListener;
+    }
+    for (int i = 0; i < int(Messenger::Count); ++i)
+        if (source == InfoOf(Messenger(i)).key)
+            return MessengerEnabled(Messenger(i), s);
+    return messenger != Messenger::None ? MessengerEnabled(messenger, s) : true;
+}
 } // namespace atrium

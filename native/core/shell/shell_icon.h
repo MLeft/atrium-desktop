@@ -13,11 +13,33 @@ struct IWICImagingFactory;
 
 namespace atrium {
 
+struct ShellLinkInfo {
+    std::wstring targetPath;
+    std::wstring iconLocation;
+    int iconIndex = 0;
+    bool loaded = false;
+};
+
+// Expands %VAR% environment placeholders dynamically without fixed-buffer truncation.
+std::wstring ExpandEnvPath(const std::wstring& path);
+// True when `parsingName` is a virtual shell target ("shell:..." or "::{...}").
+bool IsVirtualShellTarget(const std::wstring& parsingName);
+// Inspects a .lnk shortcut once to extract its expanded target (with app/ launcher check) and icon location.
+ShellLinkInfo ReadShellLinkInfo(const std::wstring& linkPath);
+// Loads an icon for a pre-inspected .lnk shortcut without reopening CLSID_ShellLink.
+bool LoadShellLinkImage(const std::wstring& parsingName, const ShellLinkInfo& linkInfo, int sizePx, IconImage& out);
+// True when a pre-inspected .lnk carries a usable custom icon or resolves to an icon-bearing target.
+bool HasUsablePinLinkIcon(const ShellLinkInfo& linkInfo);
+// Rejects an .exe (or a .lnk to an iconless .exe without a custom icon location) before shell fallback.
+bool PinPathHasUsableIcon(const std::wstring& pinPath);
+
 // Icon of a shell item (a path or "shell:AppsFolder\\<id>") through
 // IShellItemImageFactory, square, premultiplied. Blocking; call it off the UI
 // thread. COM must be initialised on the calling thread.
 // thumbnail: the picture itself (an image file) rather than its icon.
 bool LoadShellImage(const std::wstring& parsingName, int sizePx, IconImage& out, bool thumbnail = false);
+// Loads an icon from a path and resource index (e.g. from PKEY_AppUserModel_RelaunchIconResource).
+bool LoadIconResourceImage(const std::wstring& path, int index, int sizePx, IconImage& out);
 // Atrium's own programs (Atrium.exe, Atrium.Settings.exe): their icon read from the file
 // itself, not from the shell's icon cache or Explorer's tray snapshot, which keep the icon an
 // earlier build had at the same path. False for any other program.

@@ -9,7 +9,9 @@
 #include "localization.h"
 #include "log.h"
 #include "render/capture.h"
+#include "render/genie_mesh.h"
 #include "render/shutdown_wait.h"
+#include "shell/desktop_agent_client.h"
 #include "shell/displays.h"
 #include "shell/feishu_source.h"
 #include "shell/games.h"
@@ -61,7 +63,7 @@ void ApplyImeSettings(const Settings& s)
 
 void ApplyNotificationSources(const Settings& s, bool badgesChanged)
 {
-    const bool toasts = s.notifyListener || s.notifyQQ || s.notifyWeChat || s.notifyFeishu || s.notifyWeCom || s.notifyDingTalk;
+    const bool toasts = s.notifyListener || s.notifyQQ;
     if (s.bar && toasts && !g_app.listener)
         g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE);
     else if (!(s.bar && toasts) && g_app.listener)
@@ -97,6 +99,8 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     g_app.stage->SetExcluded(s.stageExcluded), SetUserGames(s.stageExcluded);
     g_app.stage->SetCloseButton(s.stageCloseButton), g_app.stage->SetScrollWrap(s.stageScrollWrap);
     g_app.stage->SetAvoid(s.stageAvoid), g_app.stage->SetEnabled(s.stageManager);
+    const GenieTiming gt = GenieTimingForSpeed(s.genieSpeed);
+    g_app.genie->SetTiming(gt.flightMs, gt.dissolveMs);
     g_app.genie->SetEnabled(s.genieMinimize && s.bar);
     g_app.preview->SetPeek(s.windowPeek);
     g_app.control->SetStage(s.stageManager, s.stageOnRight);
@@ -118,10 +122,7 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
         g_app.winKeyStart = keyStart;
         g_app.winNumbers = keyNumbers;
     }
-    if (g_app.tray && s.trayHost != g_app.tray->Hosting()) {
-        g_app.tray->SetHosting(s.trayHost);
-        Log(L"core: tray host %s", g_app.tray->Hosting() ? L"on" : s.trayHost ? L"failed to start" : L"off");
-    }
+    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost);
     if (s.remoteVisible != RemoteVisible()) {
         SetRemoteVisible(s.remoteVisible);
         RefreshCaptureExclusion();
@@ -170,6 +171,7 @@ void ApplySettings(const Settings& s)
     g_app.control->SetRadius(radius), g_app.control->SetBarHeight(float(s.height));
     g_app.calendar->SetRadius(radius), g_app.calendar->SetBarHeight(float(s.height));
     g_app.start->SetBarHeight(float(s.height)), g_app.start->SetShowTray(s.startTray), g_app.start->SetShowStatus(s.startStatus);
+    g_app.start->SetHideLabels(s.startHideLabels);
     g_app.start->SetCentered(s.startCentered), g_app.start->SetPreferredSize(s.startSize), g_app.start->SetPreferredIcon(s.startIcon);
     g_app.notes->SetRadius(radius), g_app.notes->SetOptions(s.notifyTimeout, s.notifyHideBody, s.notifyPlacement, s.notifyFullscreen, s.notifyAlways);
     ApplyNotificationSources(s, badgesChanged);
@@ -267,6 +269,7 @@ void ConfigureBar(Bar& bar)
             g_app.preview->Refresh(bar.Items());
     };
     bar.onCloseRequest = [] { PostMessageW(g_app.host, WM_CLOSE, 0, 0); };
+    bar.onDropLayoutChanged = [] { SyncDesktopDropBars(); };
 }
 
 // The bar's items, lit for attention also where an app's tray icon flashes (QQ and WeChat flash
@@ -350,6 +353,20 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
     g_app.widgets->SetBarEdge(edge);
     g_app.stage->SetBarEdge(edge);
     g_app.notes->PanelsChanged();
+    SyncDesktopDropBars();
+}
+
+void SyncDesktopDropBars()
+{
+    if (!g_app.desktopAgent || !g_app.bar || g_app.desktopAgentStopping.load())
+        return;
+    std::vector<AgentBarRect> bars;
+    ForBars([&](Bar& bar) {
+        const RECT r = bar.DropBarRect();
+        if (!IsRectEmpty(&r))
+            bars.push_back({bar.DropBarId(), r, true});
+    });
+    g_app.desktopAgent->SyncDropBars(bars);
 }
 
 void UpdateDesktopMonitor(bool notify)

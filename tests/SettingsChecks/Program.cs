@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -51,6 +53,13 @@ parsed = BarSettings.FromJson(JsonNode.Parse("""{"hoverRise":true}""")!.AsObject
 Require(parsed.HoverRise && parsed.Magnify == settings.Magnify, "Hover rise must toggle without changing icon magnification.");
 Require(BarSettings.FromJson([], new()).StartStatus && BarSettings.FromJson([], new()).StartTray,
     "Old files must keep the start menu's status and tray buttons.");
+Require(new BarSettings().ShowStart && !new BarSettings().StartHideLabels && !new BarSettings().LaunchpadHideLabels,
+    "Start button is on by default and label hiding is off by default.");
+parsed = BarSettings.FromJson(
+    JsonNode.Parse("""{"showStart":false,"startHideLabels":true,"launchpadHideLabels":true}""")!.AsObject(), new());
+Require(!parsed.ShowStart && parsed.StartHideLabels && parsed.LaunchpadHideLabels &&
+        BarSettings.FromJson(parsed.ToJson(), new()).SameAs(parsed) && !new BarSettings().SameAs(parsed),
+    "Start visibility and label hiding options must survive a round trip and mark the settings dirty.");
 parsed = BarSettings.FromJson(JsonNode.Parse("""{"startStatus":false}""")!.AsObject(), new());
 Require(!parsed.StartStatus && parsed.StartTray && BarSettings.FromJson(parsed.ToJson(), new()).SameAs(parsed),
     "The start menu's status buttons must turn off on their own and survive a round trip.");
@@ -215,6 +224,13 @@ Require(!menuOff.WindowsContextMenu && BarSettings.FromJson(menuOff.ToJson(), ne
 Require(new BarSettings().WindowsContextMenu && BarSettings.FromJson([], new()).WindowsContextMenu,
     "The Windows-style context menu is on by default, also for files written before it existed.");
 Require(!new BarSettings().SameAs(menuOff), "The Windows-style context menu must participate in the Save/Revert dirty state.");
+var pickerOn = BarSettings.FromJson(JsonNode.Parse("""{"clickWindowPicker":true}""")!.AsObject(), new());
+Require(!new BarSettings().ClickWindowPicker && !BarSettings.FromJson([], new()).ClickWindowPicker &&
+        pickerOn.ClickWindowPicker && BarSettings.FromJson(pickerOn.ToJson(), new()).SameAs(pickerOn) &&
+        BarSettings.FromJson([], pickerOn).ClickWindowPicker &&
+        BarSettings.FromJson(JsonNode.Parse("""{"clickWindowPicker":"bad"}""")!.AsObject(), pickerOn).ClickWindowPicker &&
+        !new BarSettings().SameAs(pickerOn),
+    "ClickWindowPicker must default false and survive round trips, partial updates, malformed input, and dirty tracking.");
 Require(!new BarSettings().NotifyFullscreen && !BarSettings.FromJson([], new()).NotifyFullscreen,
     "Fullscreen notification popups are off by default.");
 parsed = BarSettings.FromJson(JsonNode.Parse("""{"notifyFullscreen":true}""")!.AsObject(), new());
@@ -266,7 +282,8 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
         "The rim's softness must clamp to 0.8..3 and the light boost to 0..1.5.");
     var extrasDefault = new BarSettings();
     Require(extrasDefault.ShowLaunchpad && extrasDefault.LaunchpadMaterial == "bar" &&
-            extrasDefault.LaunchpadLayout == "window" && extrasDefault.ShowNowPlaying && extrasDefault.NowPlayingShowPaused &&
+            extrasDefault.LaunchpadLayout == "window" && !extrasDefault.LaunchpadHideLabels &&
+            extrasDefault.ShowNowPlaying && extrasDefault.NowPlayingShowPaused &&
             extrasDefault.NowPlayingMotion == "normal" && extrasDefault.NowPlayingRhythm == "live" && extrasDefault.NowPlayingAppMode == "all" &&
             extrasDefault.NowPlayingApps.Count == 0 &&
             !extrasDefault.ShowFolderStacks && extrasDefault.FolderStackLayout == "fan" && extrasDefault.FolderStackIcon == "mono" &&
@@ -278,6 +295,7 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
         ShowLaunchpad = false,
         LaunchpadMaterial = "tint",
         LaunchpadLayout = "fullscreen",
+        LaunchpadHideLabels = true,
         ShowNowPlaying = false,
         NowPlayingShowPaused = false,
         NowPlayingMotion = "vivid",
@@ -297,6 +315,7 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
     foreach (var edit in new Action<BarSettings>[]
     {
         s => s.ShowLaunchpad = false, s => s.LaunchpadMaterial = "tint", s => s.LaunchpadLayout = "fullscreen",
+        s => s.LaunchpadHideLabels = true,
         s => s.ShowNowPlaying = false, s => s.NowPlayingShowPaused = false,
         s => s.NowPlayingMotion = "subtle", s => s.NowPlayingRhythm = "loop", s => s.NowPlayingAppMode = "allow",
         s => s.NowPlayingApps = ["a.exe"],
@@ -1497,6 +1516,315 @@ finally
         Require(adminStart.UseShellExecute && adminStart.Verb == "runas" && adminStart.Arguments.Contains("--replace"),
             "Elevated CoreStartInfo must set UseShellExecute, Verb=runas, and --replace in Arguments.");
     }
+
+    // 10. NativeFileDialog: FOS preset flags, filters, and cancel HRESULT handling
+    {
+        var programFlags = NativeFileDialog.OptionsFor(NativeFileDialogPreset.Program);
+        const NativeFileDialogOptions ExpectedProgram =
+            NativeFileDialogOptions.ForceFileSystem | NativeFileDialogOptions.FileMustExist |
+            NativeFileDialogOptions.NoDereferenceLinks | NativeFileDialogOptions.NoChangeDir;
+        Require(programFlags == ExpectedProgram && (uint)programFlags == (0x40u | 0x1000u | 0x100000u | 0x8u) &&
+                programFlags.HasFlag(NativeFileDialogOptions.NoDereferenceLinks) &&
+                !programFlags.HasFlag(NativeFileDialogOptions.PickFolders) &&
+                !programFlags.HasFlag(NativeFileDialogOptions.AllowMultiselect),
+            "Program preset must require existing filesystem files, keep .lnk paths, and avoid chdir.");
+        var programFilters = NativeFileDialog.FiltersFor(NativeFileDialogPreset.Program);
+        Require(programFilters.Length == 1 && programFilters[0].Spec == "*.exe;*.lnk",
+            "Program preset must filter to *.exe;*.lnk.");
+
+        var filesFlags = NativeFileDialog.OptionsFor(NativeFileDialogPreset.Files);
+        const NativeFileDialogOptions ExpectedFiles =
+            NativeFileDialogOptions.ForceFileSystem | NativeFileDialogOptions.FileMustExist |
+            NativeFileDialogOptions.AllowMultiselect | NativeFileDialogOptions.NoChangeDir;
+        Require(filesFlags == ExpectedFiles && (uint)filesFlags == (0x40u | 0x1000u | 0x200u | 0x8u) &&
+                filesFlags.HasFlag(NativeFileDialogOptions.AllowMultiselect) &&
+                !filesFlags.HasFlag(NativeFileDialogOptions.NoDereferenceLinks) &&
+                !filesFlags.HasFlag(NativeFileDialogOptions.PickFolders),
+            "Files preset must allow multiselect of existing filesystem files without FOS_NODEREFERENCELINKS.");
+        var filesFilters = NativeFileDialog.FiltersFor(NativeFileDialogPreset.Files);
+        Require(filesFilters.Length == 1 && filesFilters[0].Spec == "*.*",
+            "Files preset must filter to *.*.");
+
+        var folderFlags = NativeFileDialog.OptionsFor(NativeFileDialogPreset.Folder);
+        const NativeFileDialogOptions ExpectedFolder =
+            NativeFileDialogOptions.PickFolders | NativeFileDialogOptions.ForceFileSystem |
+            NativeFileDialogOptions.PathMustExist | NativeFileDialogOptions.NoChangeDir;
+        Require(folderFlags == ExpectedFolder && (uint)folderFlags == (0x20u | 0x40u | 0x800u | 0x8u) &&
+                folderFlags.HasFlag(NativeFileDialogOptions.PickFolders | NativeFileDialogOptions.PathMustExist) &&
+                !folderFlags.HasFlag(NativeFileDialogOptions.NoDereferenceLinks) &&
+                !folderFlags.HasFlag(NativeFileDialogOptions.AllowMultiselect),
+            "Folder preset must pick existing filesystem folders without FOS_NODEREFERENCELINKS.");
+        Require(NativeFileDialog.FiltersFor(NativeFileDialogPreset.Folder).Length == 0,
+            "Folder preset must not specify file extension filters.");
+
+        Require(NativeFileDialog.IsCancelledHResult(unchecked((int)0x800704C7)),
+            "ERROR_CANCELLED HRESULT (0x800704C7) must be recognized as cancellation.");
+        Require(!NativeFileDialog.IsCancelledHResult(0) &&
+                !NativeFileDialog.IsCancelledHResult(1) &&
+                !NativeFileDialog.IsCancelledHResult(unchecked((int)0x80004005)),
+            "S_OK, S_FALSE, and E_FAIL must not be treated as cancellation.");
+    }
+
+    // 11. Privilege parsing, Admin card state decisions, and cross-UIPI process path/handle helpers
+    {
+        var std = CoreClient.ParsePrivilegeInfo(JsonNode.Parse("""{"elevated":false,"privilegeMode":"standard","canDeElevate":false}""")!.AsObject());
+        Require(std is { Elevated: false, Mode: CorePrivilegeMode.Standard, CanDeElevate: false },
+            "Standard privilege JSON must map to Standard without de-elevation.");
+
+        var split = CoreClient.ParsePrivilegeInfo(JsonNode.Parse("""{"elevated":true,"privilegeMode":"elevated_split","canDeElevate":true}""")!.AsObject());
+        Require(split is { Elevated: true, Mode: CorePrivilegeMode.ElevatedSplit, CanDeElevate: true },
+            "Elevated split privilege JSON must map to ElevatedSplit with CanDeElevate=true.");
+
+        var unified = CoreClient.ParsePrivilegeInfo(
+            JsonNode.Parse("""{"elevated":true,"privilegeMode":"elevated_unified","canDeElevate":false}""")!.AsObject());
+        Require(unified is { Elevated: true, Mode: CorePrivilegeMode.ElevatedUnified, CanDeElevate: false },
+            "Elevated unified privilege JSON must map to ElevatedUnified without de-elevation.");
+
+        var cross = CoreClient.ParsePrivilegeInfo(
+            JsonNode.Parse("""{"elevated":true,"privilegeMode":"cross_account_elevated","canDeElevate":false}""")!.AsObject());
+        Require(cross is { Elevated: true, Mode: CorePrivilegeMode.CrossAccountElevated, CanDeElevate: false },
+            "Cross-account elevated JSON must map to CrossAccountElevated without de-elevation.");
+
+        var unknown = CoreClient.ParsePrivilegeInfo(JsonNode.Parse("""{"elevated":true,"privilegeMode":"unknown","canDeElevate":false}""")!.AsObject());
+        Require(unknown is { Elevated: true, Mode: CorePrivilegeMode.Unknown, CanDeElevate: false },
+            "Unknown elevated JSON must preserve Elevated=true and keep CanDeElevate=false.");
+
+        var spoofed = CoreClient.ParsePrivilegeInfo(JsonNode.Parse("""{"elevated":true,"privilegeMode":"elevated_unified","canDeElevate":true}""")!.AsObject());
+        Require(!spoofed.CanDeElevate, "CanDeElevate must only be true for elevated_split.");
+
+        var legacyElev = CoreClient.ParsePrivilegeInfo(JsonNode.Parse("""{"elevated":true}""")!.AsObject());
+        Require(legacyElev is { Elevated: true, Mode: CorePrivilegeMode.Unknown, CanDeElevate: false },
+            "Legacy elevated JSON without privilegeMode must fall back to Unknown and disable de-elevation.");
+
+        var legacyStd = CoreClient.ParsePrivilegeInfo(JsonNode.Parse("""{"elevated":false}""")!.AsObject());
+        Require(legacyStd is { Elevated: false, Mode: CorePrivilegeMode.Standard, CanDeElevate: false },
+            "Legacy non-elevated JSON without privilegeMode must fall back to Standard.");
+
+        var offline = CoreClient.GetAdminCardState(false, std, hasCoreExe: true, coreChanging: false);
+        Require(offline is { Action: AdminCardAction.StartAsAdmin, ButtonVisible: true, ButtonEnabled: true, ButtonText: "Start as administrator" },
+            "Disconnected Admin card must offer Start as administrator.");
+
+        var stdCard = CoreClient.GetAdminCardState(true, std, hasCoreExe: true, coreChanging: false);
+        Require(stdCard is { Action: AdminCardAction.RestartAsAdmin, ButtonVisible: true, ButtonEnabled: true, ButtonText: "Restart as administrator" },
+            "Standard Admin card must offer Restart as administrator.");
+
+        var splitCard = CoreClient.GetAdminCardState(true, split, hasCoreExe: true, coreChanging: false);
+        Require(splitCard is { Action: AdminCardAction.RestartAsStandard, ButtonVisible: true, ButtonEnabled: true, ButtonText: "Restart as standard user" },
+            "ElevatedSplit Admin card must offer Restart as standard user.");
+
+        var splitBusy = CoreClient.GetAdminCardState(true, split, hasCoreExe: true, coreChanging: true);
+        Require(splitBusy is { Action: AdminCardAction.RestartAsStandard, ButtonVisible: true, ButtonEnabled: false },
+            "ElevatedSplit Admin card must disable the action button while a core change is in flight.");
+
+        foreach (var nonDeElevatable in new[] { unified, cross, legacyElev })
+        {
+            var card = CoreClient.GetAdminCardState(true, nonDeElevatable, hasCoreExe: true, coreChanging: false);
+            Require(card is { Action: AdminCardAction.None, ButtonVisible: false, ButtonEnabled: false, ButtonText: null } &&
+                    card.Note.Contains("elevated by default", StringComparison.OrdinalIgnoreCase),
+                "Non-de-elevatable Admin card must hide the action button and explain the policy.");
+        }
+
+        string? selfPath = CoreClient.TryGetProcessPath(Environment.ProcessId);
+        Require(!string.IsNullOrEmpty(selfPath) &&
+                string.Equals(selfPath, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase),
+            "TryGetProcessPath(Environment.ProcessId) must resolve the current executable path.");
+        Require(CoreClient.TryGetProcessPath(0) == null && CoreClient.TryGetProcessPath(-1) == null,
+            "TryGetProcessPath must return null for non-positive PIDs.");
+
+        using var selfHandle = CoreClient.TryOpenProcessHandle(Environment.ProcessId, out bool denied);
+        Require(!denied && selfHandle != null && CoreClient.IsProcessRunning(selfHandle),
+            "TryOpenProcessHandle must open a SYNCHRONIZE handle for the running process.");
+    }
+
+    // 12. C# NamedPipeClientStream(PipeDirection.InOut) against tightened Win32 pipe SDDL (0x0012019B + S:(ML;;NW;;;ME))
+    if (OperatingSystem.IsWindows())
+    {
+        const uint PipeAccessMask = 0x0012019Bu;
+        const uint GenericAll = 0x10000000u;
+        const uint FileCreatePipeInstance = 0x00000004u;
+        Require((PipeAccessMask & GenericAll) == 0 && (PipeAccessMask & FileCreatePipeInstance) == 0,
+            "Tightened pipe access mask 0x0012019B must exclude GENERIC_ALL and FILE_CREATE_PIPE_INSTANCE.");
+
+        string userSid = GetCurrentUserSidString();
+        string sddl = $"D:P(A;;0x0012019B;;;{userSid})S:(ML;;NW;;;ME)";
+        Require(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1u, out IntPtr sd, out _),
+            $"ConvertStringSecurityDescriptorToSecurityDescriptorW failed ({Marshal.GetLastWin32Error()}).");
+        try
+        {
+            var sa = new SecurityAttributes
+            {
+                NLength = Marshal.SizeOf<SecurityAttributes>(),
+                LpSecurityDescriptor = sd,
+                BInheritHandle = false,
+            };
+            string pipeName = "Atrium.Test.TightenedSddl." + Guid.NewGuid().ToString("N");
+            string fullPipePath = $@"\\.\pipe\{pipeName}";
+            const uint PipeAccessDuplex = 0x00000003u;
+            const uint FileFlagOverlapped = 0x40000000u;
+            const uint FileFlagFirstPipeInstance = 0x00080000u;
+            const uint PipeTypeMessage = 0x00000004u;
+            const uint PipeReadmodeMessage = 0x00000002u;
+            const uint PipeWait = 0x00000000u;
+            const uint PipeRejectRemoteClients = 0x00000008u;
+
+            IntPtr rawPipe = CreateNamedPipeW(
+                fullPipePath,
+                PipeAccessDuplex | FileFlagOverlapped | FileFlagFirstPipeInstance,
+                PipeTypeMessage | PipeReadmodeMessage | PipeWait | PipeRejectRemoteClients,
+                1,
+                16384,
+                16384,
+                0,
+                ref sa);
+            Require(rawPipe != IntPtr.Zero && rawPipe != new IntPtr(-1),
+                $"CreateNamedPipeW with tightened SDDL failed ({Marshal.GetLastWin32Error()}).");
+
+            try
+            {
+                string negPipePath = $@"\\.\pipe\{pipeName}.NegMulti";
+                const uint MultiOpenMode = PipeAccessDuplex | FileFlagOverlapped;
+                const uint MultiPipeMode = PipeTypeMessage | PipeReadmodeMessage | PipeWait | PipeRejectRemoteClients;
+                IntPtr negFirst = CreateNamedPipeW(negPipePath, MultiOpenMode, MultiPipeMode, 2, 16384, 16384, 0, ref sa);
+                Require(negFirst != IntPtr.Zero && negFirst != new IntPtr(-1),
+                    $"First multi-instance CreateNamedPipeW with tightened SDDL failed ({Marshal.GetLastWin32Error()}).");
+                try
+                {
+                    IntPtr negSecond = CreateNamedPipeW(negPipePath, MultiOpenMode, MultiPipeMode, 2, 16384, 16384, 0, ref sa);
+                    int secondErr = Marshal.GetLastWin32Error();
+                    if (negSecond != IntPtr.Zero && negSecond != new IntPtr(-1)) CloseHandle(negSecond);
+                    Require(negSecond == new IntPtr(-1) && secondErr == 5 /* ERROR_ACCESS_DENIED */,
+                        $"Second identical pipe instance (nMaxInstances=2) without FILE_CREATE_PIPE_INSTANCE must be denied (err={secondErr}).");
+                }
+                finally { CloseHandle(negFirst); }
+
+                string posSddl = $"D:P(A;;0x0012019F;;;{userSid})S:(ML;;NW;;;ME)";
+                Require(ConvertStringSecurityDescriptorToSecurityDescriptorW(posSddl, 1u, out IntPtr posSd, out _),
+                    $"ConvertStringSecurityDescriptorToSecurityDescriptorW(0x0012019F) failed ({Marshal.GetLastWin32Error()}).");
+                try
+                {
+                    var posSa = new SecurityAttributes
+                    {
+                        NLength = Marshal.SizeOf<SecurityAttributes>(),
+                        LpSecurityDescriptor = posSd,
+                        BInheritHandle = false,
+                    };
+                    string posPipePath = $@"\\.\pipe\{pipeName}.PosMulti";
+                    IntPtr posFirst = CreateNamedPipeW(posPipePath, MultiOpenMode, MultiPipeMode, 2, 16384, 16384, 0, ref posSa);
+                    Require(posFirst != IntPtr.Zero && posFirst != new IntPtr(-1),
+                        $"First multi-instance pipe with FILE_CREATE_PIPE_INSTANCE failed ({Marshal.GetLastWin32Error()}).");
+                    try
+                    {
+                        IntPtr posSecond = CreateNamedPipeW(posPipePath, MultiOpenMode, MultiPipeMode, 2, 16384, 16384, 0, ref posSa);
+                        int posErr = Marshal.GetLastWin32Error();
+                        Require(posSecond != IntPtr.Zero && posSecond != new IntPtr(-1),
+                            $"Second pipe (nMaxInstances=2) with FILE_CREATE_PIPE_INSTANCE must succeed (err={posErr}).");
+                        CloseHandle(posSecond);
+                    }
+                    finally { CloseHandle(posFirst); }
+                }
+                finally { LocalFree(posSd); }
+
+                var serverTask = Task.Run(() =>
+                {
+                    if (OperatingSystem.IsWindows())
+                        ServeSingleOverlappedMessage(rawPipe, """{"cmd":"ping"}""", """{"ok":true,"pong":true}""");
+                });
+
+                using var clientPipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await clientPipe.ConnectAsync(3000);
+                clientPipe.ReadMode = PipeTransmissionMode.Message;
+                byte[] reqBytes = Encoding.UTF8.GetBytes("""{"cmd":"ping"}""");
+                await clientPipe.WriteAsync(reqBytes);
+                await clientPipe.FlushAsync();
+
+                byte[] replyBuf = new byte[4096];
+                using var replyMs = new MemoryStream();
+                using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                do
+                {
+                    int n = await clientPipe.ReadAsync(replyBuf, readCts.Token);
+                    if (n == 0) throw new EndOfStreamException();
+                    replyMs.Write(replyBuf, 0, n);
+                } while (!clientPipe.IsMessageComplete);
+                string reply = Encoding.UTF8.GetString(replyMs.ToArray());
+                Require(reply == """{"ok":true,"pong":true}""", $"Unexpected pipe reply: {reply}");
+                await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                CloseHandle(rawPipe);
+            }
+
+            // Verify ReleaseInstaller.TryNotifyReadyViaPipe sends notify-update-ready to matching server and rejects mismatch before write.
+            string notifyPipeName = "Atrium.Test.NotifyReady." + Guid.NewGuid().ToString("N");
+            string notifyPipePath = $@"\\.\pipe\{notifyPipeName}";
+            IntPtr notifyPipe = CreateNamedPipeW(
+                notifyPipePath,
+                PipeAccessDuplex | FileFlagOverlapped | FileFlagFirstPipeInstance,
+                PipeTypeMessage | PipeReadmodeMessage | PipeWait | PipeRejectRemoteClients,
+                1, 16384, 16384, 0, ref sa);
+            Require(notifyPipe != IntPtr.Zero && notifyPipe != new IntPtr(-1), "NotifyReady test pipe creation failed.");
+            try
+            {
+                var notifyTask = Task.Run(() =>
+                {
+                    if (OperatingSystem.IsWindows())
+                        ServeSingleOverlappedMessage(notifyPipe, """{"cmd":"notify-update-ready"}""", """{"ok":true,"status":"accepted"}""");
+                });
+                bool notified = ReleaseInstaller.TryNotifyReadyViaPipe(notifyPipeName, Environment.ProcessPath!, 3000);
+                Require(notified, "ReleaseInstaller.TryNotifyReadyViaPipe must succeed against matching server executable.");
+                await notifyTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+                var unknownCmdTask = Task.Run(() =>
+                {
+                    if (OperatingSystem.IsWindows())
+                        ServeSingleOverlappedMessage(notifyPipe, """{"cmd":"notify-update-ready"}""", """{"ok":false,"error":"unknown_command"}""");
+                });
+                bool unknownCmdAccepted = ReleaseInstaller.TryNotifyReadyViaPipe(notifyPipeName, Environment.ProcessPath!, 3000);
+                await unknownCmdTask.WaitAsync(TimeSpan.FromSeconds(5));
+                Require(!unknownCmdAccepted,
+                    "ReleaseInstaller.TryNotifyReadyViaPipe must return false when server replies unknown_command.");
+
+                var malformedTask = Task.Run(() =>
+                {
+                    if (OperatingSystem.IsWindows())
+                        ServeSingleOverlappedMessage(notifyPipe, """{"cmd":"notify-update-ready"}""", "{malformed");
+                });
+                bool malformedAccepted = ReleaseInstaller.TryNotifyReadyViaPipe(notifyPipeName, Environment.ProcessPath!, 3000);
+                await malformedTask.WaitAsync(TimeSpan.FromSeconds(5));
+                Require(!malformedAccepted,
+                    "ReleaseInstaller.TryNotifyReadyViaPipe must return false on malformed JSON reply.");
+
+                bool sawAnyBytesOnReject = false;
+                var rejectTask = Task.Run(() =>
+                {
+                    if (!OperatingSystem.IsWindows()) return;
+                    using var ev = new ManualResetEvent(false);
+                    var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
+                    try
+                    {
+                        FinishOverlapped(notifyPipe, ev, ref ov, ConnectNamedPipe(notifyPipe, ref ov), "ConnectNamedPipe");
+                        ev.Reset();
+                        byte[] buf = new byte[64];
+                        if (ReadFile(notifyPipe, buf, (uint)buf.Length, out uint immRead, ref ov))
+                            sawAnyBytesOnReject = immRead > 0;
+                        else if (Marshal.GetLastWin32Error() == 997 /* ERROR_IO_PENDING */ && ev.WaitOne(5000))
+                            sawAnyBytesOnReject = GetOverlappedResult(notifyPipe, ref ov, out uint asyncRead, false) && asyncRead > 0;
+                    }
+                    finally { DisconnectNamedPipe(notifyPipe); }
+                });
+                bool rejected = !ReleaseInstaller.TryNotifyReadyViaPipe(notifyPipeName, @"C:\invalid\WrongAtrium.exe", 3000);
+                await rejectTask.WaitAsync(TimeSpan.FromSeconds(5));
+                Require(rejected && !sawAnyBytesOnReject,
+                    "ReleaseInstaller.TryNotifyReadyViaPipe must reject mismatched server executable before writing any bytes.");
+            }
+            finally { CloseHandle(notifyPipe); }
+        }
+        finally
+        {
+            LocalFree(sd);
+        }
+    }
 }
 Console.WriteLine("Hardening regression checks passed.");
 
@@ -1517,4 +1845,144 @@ internal partial class Program
     private static partial Regex CppLegacyRegex();
     [GeneratedRegex(@"\(""([^""]+)"",\s*""([^""]+)"",\s*""([^""]+)""\)")]
     private static partial Regex CsCityRegex();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int NLength;
+        public IntPtr LpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool BInheritHandle;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(
+        IntPtr tokenHandle, int tokenInformationClass, byte[]? tokenInformation, int tokenInformationLength, out int returnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        string stringSecurityDescriptor, uint stringRevision, out IntPtr securityDescriptor, out uint securityDescriptorSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateNamedPipeW(
+        string lpName, uint dwOpenMode, uint dwPipeMode, uint nMaxInstances,
+        uint nOutBufferSize, uint nInBufferSize, uint nDefaultTimeOut, ref SecurityAttributes lpSecurityAttributes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConnectNamedPipe(IntPtr hNamedPipe, ref NativeOverlapped lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReadFile(
+        IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, ref NativeOverlapped lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WriteFile(
+        IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToWrite, out uint lpNumberOfBytesWritten, ref NativeOverlapped lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetOverlappedResult(
+        IntPtr hFile, ref NativeOverlapped lpOverlapped, out uint lpNumberOfBytesTransferred, [MarshalAs(UnmanagedType.Bool)] bool bWait);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FlushFileBuffers(IntPtr hFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DisconnectNamedPipe(IntPtr hNamedPipe);
+
+    [SupportedOSPlatform("windows")]
+    private static uint FinishOverlapped(IntPtr pipe, ManualResetEvent ev, ref NativeOverlapped ov, bool immediateOk, string op)
+    {
+        if (!immediateOk)
+        {
+            int err = Marshal.GetLastWin32Error();
+            if (err == 997 /* ERROR_IO_PENDING */)
+            {
+                if (!ev.WaitOne(5000)) throw new TimeoutException($"{op} timed out waiting for overlapped I/O.");
+            }
+            else if (op == "ConnectNamedPipe" && err == 535 /* ERROR_PIPE_CONNECTED */)
+            {
+                return 0;
+            }
+            else
+            {
+                throw new IOException($"{op} failed ({err}).");
+            }
+        }
+        if (!GetOverlappedResult(pipe, ref ov, out uint bytes, false))
+            throw new IOException($"{op} GetOverlappedResult failed ({Marshal.GetLastWin32Error()}).");
+        return bytes;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void ServeSingleOverlappedMessage(IntPtr pipe, string expectedRequest, string replyText)
+    {
+        using var ev = new ManualResetEvent(false);
+        var ov = new NativeOverlapped { EventHandle = ev.SafeWaitHandle.DangerousGetHandle() };
+        try
+        {
+            FinishOverlapped(pipe, ev, ref ov, ConnectNamedPipe(pipe, ref ov), "ConnectNamedPipe");
+            ev.Reset();
+            byte[] buf = new byte[4096];
+            uint read = FinishOverlapped(pipe, ev, ref ov, ReadFile(pipe, buf, (uint)buf.Length, out _, ref ov), "ReadFile");
+            string actual = Encoding.UTF8.GetString(buf, 0, (int)read);
+            if (actual != expectedRequest)
+                throw new InvalidOperationException($"Unexpected pipe request: {actual}");
+
+            ev.Reset();
+            byte[] resp = Encoding.UTF8.GetBytes(replyText);
+            uint written = FinishOverlapped(pipe, ev, ref ov, WriteFile(pipe, resp, (uint)resp.Length, out _, ref ov), "WriteFile");
+            if (written != resp.Length)
+                throw new InvalidOperationException("Pipe server failed to write full response.");
+            FlushFileBuffers(pipe);
+        }
+        finally
+        {
+            DisconnectNamedPipe(pipe);
+        }
+    }
+
+    private static string GetCurrentUserSidString()
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0008u /* TOKEN_QUERY */, out IntPtr token))
+            throw new InvalidOperationException($"OpenProcessToken failed ({Marshal.GetLastWin32Error()}).");
+        try
+        {
+            GetTokenInformation(token, 1 /* TokenUser */, null, 0, out int len);
+            byte[] buf = new byte[len];
+            if (!GetTokenInformation(token, 1 /* TokenUser */, buf, len, out _))
+                throw new InvalidOperationException($"GetTokenInformation(TokenUser) failed ({Marshal.GetLastWin32Error()}).");
+            IntPtr sidPtr = MemoryMarshal.Read<IntPtr>(buf);
+            if (!ConvertSidToStringSidW(sidPtr, out IntPtr strSid) || strSid == IntPtr.Zero)
+                throw new InvalidOperationException($"ConvertSidToStringSidW failed ({Marshal.GetLastWin32Error()}).");
+            try { return Marshal.PtrToStringUni(strSid) ?? throw new InvalidOperationException("Empty SID string."); }
+            finally { LocalFree(strSid); }
+        }
+        finally { CloseHandle(token); }
+    }
 }

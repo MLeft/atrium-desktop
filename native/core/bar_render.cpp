@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -165,7 +166,9 @@ GlassParams BarFrameParams(const Settings& settings, float scale, const BarFrame
     return params;
 }
 
-DWORD WaitNextRenderTick(bool paced, bool readback, bool paused, bool pollCapture, bool showClock, bool showClockSeconds, bool& pendingSnap,
+std::wstring RemoteBackdropMode(const Settings& s) { return s.widgetBackdrop == L"wallpaper" ? L"wallpaper" : L"desktop"; }
+
+DWORD WaitNextRenderTick(bool paced, bool readback, bool paused, bool pollCapture, bool inkDue, bool showClock, bool showClockSeconds, bool& pendingSnap,
                          const HANDLE* handles, uint64_t& tick)
 {
     const DWORD hc = 3 - DWORD(paused);
@@ -193,6 +196,8 @@ DWORD WaitNextRenderTick(bool paced, bool readback, bool paused, bool pollCaptur
     }
     if (!paused && pollCapture)
         idle = std::min<DWORD>(idle, 16);
+    if (inkDue)
+        idle = std::min<DWORD>(idle, 250);
     const DWORD w = WaitForMultipleObjects(hc, handles, FALSE, paced ? 6 : readback ? 3 : idle);
     ++tick;
     return w;
@@ -225,6 +230,37 @@ struct BarRender {
         ++stats.snapCopies;
     }
 
+    void CopyLatestGenieScene()
+    {
+        const uint64_t seq = bar.genieSeq_.load(std::memory_order_acquire);
+        if (seq == seenGenieSeq)
+            return;
+        std::lock_guard g(bar.genieLock_);
+        genieSnap = bar.genieScene_;
+        seenGenieSeq = genieSnap.seq;
+    }
+
+    bool RenderGenieStep(GenieRenderer& genieRenderer, double nowMs, bool barVisible, Bar::SessionEnd& stop)
+    {
+        CopyLatestGenieScene();
+        const std::span<const RECT> barCutout = barVisible ? std::span<const RECT>(&snap.window, 1) : std::span<const RECT>{};
+        const GenieRenderer::RenderResult gr = genieRenderer.Render(
+            genieSnap, nowMs,
+            [&](uint64_t flightId, double /*nowMs*/, bool pourFinished) {
+                if (genieSnap.overlayHwnd) {
+                    const LPARAM lParam = static_cast<LPARAM>((genieSnap.epoch << 1) | (pourFinished ? 1ULL : 0ULL));
+                    PostMessageW(genieSnap.overlayHwnd, WM_GENIE_FRAME_PRESENTED, static_cast<WPARAM>(flightId), lParam);
+                }
+            },
+            barCutout);
+        genieActive = gr.active;
+        if (gr.status == GenieRenderer::RenderStatus::DeviceLost) {
+            stop = Bar::SessionEnd::Retry;
+            return false;
+        }
+        return true;
+    }
+
     Bar::SessionEnd WaitForInitialSnapshot()
     {
         HANDLE first[] = {bar.quit_, bar.wake_};
@@ -245,8 +281,8 @@ struct BarRender {
         blackOut = !remote && initial == CapturePolicy::InitialSource::Wallpaper;
         std::unique_ptr<BackdropSource> capture;
         if (initial == CapturePolicy::InitialSource::Wallpaper) {
-            capture = std::make_unique<WallpaperCapture>(gpu, snap.hmonitor, bar.frame_);
-            Log(remote ? L"render: remote-control mode, the glass shows the wallpaper" : L"render: the glass shows the wallpaper for now");
+            capture = std::make_unique<WallpaperCapture>(gpu, snap.hmonitor, bar.frame_, remote ? remoteBackdropMode : std::wstring(L"wallpaper"));
+            Log(remote ? L"render: remote-control mode, the glass shows %s" : L"render: the glass shows the wallpaper for now", remoteBackdropMode.c_str());
         } else if (initial == CapturePolicy::InitialSource::Duplication) {
             HRESULT why = S_OK;
             bool elsewhere = false;
@@ -339,8 +375,8 @@ struct BarRender {
         return true;
     }
 
-    bool RenderHiddenSessionStep(const Gpu& gpu, GlassRenderer& renderer, BackdropSource& capture, PanelGlassHost& panelHost, ID3D11Texture2D* frame,
-                                 bool needScreen, LARGE_INTEGER t0, Bar::SessionEnd& stop)
+    bool RenderHiddenSessionStep(const Gpu& gpu, GlassRenderer& renderer, BackdropSource& capture, PanelGlassHost& panelHost, GenieRenderer& genieRenderer,
+                                 ID3D11Texture2D* frame, bool needScreen, LARGE_INTEGER t0, Bar::SessionEnd& stop)
     {
         bar.capturePolicy_.ResetBlackTimer();
         // Retire the bar's reads even while hidden. Otherwise its last pending
@@ -356,10 +392,13 @@ struct BarRender {
             stop = Bar::SessionEnd::Retry;
             return false;
         }
-        const bool copiedBackup = !freeze && panelHost.KeepFrame(frame, panelHost.HasScreenPanelOnCaptureMonitor(snap.panels));
+        ID3D11Texture2D* panelSource = hidden.get();
+        if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
+            panelSource = freeze ? frozen.get() : capture.Again();
+        const bool copiedBackup = !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasScreenPanelOnCaptureMonitor(snap.panels));
         const double p0 = ElapsedMs(t0);
         const PanelGlassHost::RenderResult pr =
-            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, hidden.get(), tick, capture.KeepsOwnWindowsOut());
+            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture.KeepsOwnWindowsOut());
         panelsMoving = pr.moving;
         if (!snap.panels.empty())
             stats.panelsMs.push_back(ElapsedMs(t0) - p0);
@@ -375,6 +414,9 @@ struct BarRender {
             stop = ToSessionEnd(pr.status);
             return false;
         }
+        barHadGenie = false;
+        if (!RenderGenieStep(genieRenderer, ClockMs(), false, stop))
+            return false;
         if (DeviceLost(gpu, L"hidden")) {
             stop = Bar::SessionEnd::Retry;
             return false;
@@ -412,7 +454,8 @@ struct BarRender {
         return source;
     }
 
-    bool DrawBarFrame(GlassRenderer& renderer, BarPainter& painter, const PanelGlassHost& panelHost, bool forceGlass, bool hadBackdrop, LARGE_INTEGER t0)
+    bool DrawBarFrame(GlassRenderer& renderer, BarPainter& painter, const PanelGlassHost& panelHost, GenieRenderer& genieRenderer, double frameNowMs,
+                      bool forceGlass, bool hadBackdrop, LARGE_INTEGER t0)
     {
         bool changed = !renderer.HasPresented();
         if (auto rb = renderer.Poll()) {
@@ -429,7 +472,7 @@ struct BarRender {
         if (snap.settings.showClock)
             Bar::ClockStrings(time, date, snap.settings.showClockSeconds);
         const std::wstring textKey = time + L"|" + date;
-        const double nowMs = ClockMs();
+        const double nowMs = frameNowMs;
         BarAnimation anim = painter.Animate(snap.scene, nowMs);
         clockInk.Target(dark ? 1.f : 0.f, nowMs);
         appsInk.Target(darkIcons ? 1.f : 0.f, nowMs);
@@ -438,10 +481,12 @@ struct BarRender {
         animating = anim.Any();
         const Ink inks{clockInk.Value(nowMs), appsInk.Value(nowMs)};
         const ULONGLONG now = GetTickCount64();
+        const bool hasGenieFlights = !genieSnap.flights.empty();
+        const bool genieBarDirty = hasGenieFlights || barHadGenie;
         const bool backdropDirty = forceGlass || changed || pendingBackdropDirty;
         const bool needPresent = backdropDirty || snap.generation != drawnGeneration || textKey != drawnText || dark != drawnDark ||
                                  darkIcons != drawnDarkIcons || anim.Any() || wasGlass || wasBody || wasMusic || barOwed || owedBody || owedMusic ||
-                                 now - lastPresent > kStaleMs;
+                                 genieBarDirty || now - lastPresent > kStaleMs;
         if (!needPresent) {
             readyStalledSinceMs = 0;
             ++stats.skipped; // echo of our own present, or nothing new under the glass
@@ -449,9 +494,10 @@ struct BarRender {
                 stats.workMs.push_back(ElapsedMs(t0));
             return true;
         }
-        const bool panelsOwed = panelHost.InkDue() || panelHost.AnyOwed();
-        if (anim.MusicOnly() && !panelsMoving && !panelsOwed && !backdropDirty && snap.generation == drawnGeneration && textKey == drawnText &&
-            dark == drawnDark && darkIcons == drawnDarkIcons && !wasBody && !wasGlass && !barOwed && ShouldThrottleMusicOnlyFrame(nowMs - lastPresentMs)) {
+        const bool panelsOwed = panelHost.AnyOwed();
+        if (anim.MusicOnly() && !panelsMoving && !panelsOwed && !backdropDirty && !genieBarDirty && snap.generation == drawnGeneration &&
+            textKey == drawnText && dark == drawnDark && darkIcons == drawnDarkIcons && !wasBody && !wasGlass && !barOwed &&
+            ShouldThrottleMusicOnlyFrame(nowMs - lastPresentMs)) {
             owedMusic |= anim.music;
             barOwed = false;
             if (hadBackdrop)
@@ -470,7 +516,6 @@ struct BarRender {
             owedMusic |= anim.music;
             return true;
         }
-        readyStalledSinceMs = 0;
         if (!renderer.HasBackdrop() && ClockMs() - sessionStartMs < 1500) {
             barOwed = true; // no backdrop yet: drawn when it is
             owedBody |= anim.body;
@@ -483,12 +528,30 @@ struct BarRender {
         BarAnimation drawAnim = anim;
         drawAnim.music = anim.music || wasMusic || owedMusic;
         const std::wstring contentKey = std::to_wstring(snap.generation) + textKey + (dark ? L"d" : L"l") + (darkIcons ? L"d" : L"l");
+        bool genieMidLost = false;
+        const auto midLayer = hasGenieFlights ? std::function<bool(ID3D11RenderTargetView*, int, int)>([&](ID3D11RenderTargetView* rtv, int, int) {
+            return genieRenderer.DrawIntoTarget(genieSnap, frameNowMs, rtv, snap.window, genieMidLost);
+        }) :
+                                                std::function<bool(ID3D11RenderTargetView*, int, int)>{};
         const bool ok = renderer.Present(
-            params, [&](ID2D1DeviceContext2* d2d) { painter.Draw(d2d, snap.scene, inks, time, date, contentKey, drawAnim, forceBody); }, backdropDirty);
+            params, [&](ID2D1DeviceContext2* d2d) { painter.Draw(d2d, snap.scene, inks, time, date, contentKey, drawAnim, forceBody); }, backdropDirty,
+            midLayer);
         if (!ok) {
-            Log(L"render: device lost");
+            Log(genieMidLost ? L"render: genie mid-layer device lost" : L"render: device lost");
             return false;
         }
+        if (renderer.LastPresentBusy()) {
+            if (IsPresentReadyStalled(false, nowMs, readyStalledSinceMs, 1000.0)) {
+                Log(L"render: swap chain Present stayed busy; rebuilding");
+                return false;
+            }
+            barOwed = true;
+            owedBody |= anim.body;
+            owedMusic |= anim.music;
+            return true;
+        }
+        readyStalledSinceMs = 0;
+        barHadGenie = hasGenieFlights;
         if (renderer.LastPresentDrewGlass())
             ++stats.glassDraws;
         ++stats.presents;
@@ -509,15 +572,49 @@ struct BarRender {
         return true;
     }
 
-    bool StepFrame(const Gpu& gpu, BackdropSource& capture, GlassRenderer& renderer, BarPainter& painter, PanelGlassHost& panelHost, const HANDLE* handles,
-                   bool& pendingSnap, Bar::SessionEnd& stop)
+    bool CaptureSourceChanged() const
     {
-        const bool owed = barOwed || owedBody || owedMusic || panelHost.InkDue() || panelHost.AnyOwed();
-        const bool paced = animating || panelsMoving || owed;
+        return snap.hmonitor != captureMonitor || snap.displayGeneration != captureGeneration || RemoteVisible() != remote ||
+               (remote && RemoteBackdropMode(snap.settings) != remoteBackdropMode);
+    }
+
+    bool RenderPanelsAndCheckLost(const Gpu& gpu, BackdropSource& capture, PanelGlassHost& panelHost, ID3D11Texture2D* frame,
+                                  winrt::com_ptr<ID3D11Texture2D>& source, bool needPrimaryScreen, bool hadBackdrop, LARGE_INTEGER t0, Bar::SessionEnd& stop)
+    {
+        ID3D11Texture2D* panelSource = source.get();
+        if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
+            panelSource = freeze ? frozen.get() : capture.Again();
+        const bool copiedBackup = !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasScreenPanelOnCaptureMonitor(snap.panels));
+        const double p0 = ElapsedMs(t0);
+        const PanelGlassHost::RenderResult pr =
+            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture.KeepsOwnWindowsOut());
+        panelsMoving = pr.moving;
+        if (!snap.panels.empty())
+            stats.panelsMs.push_back(ElapsedMs(t0) - p0);
+        source = nullptr;
+        if (frame != nullptr || hadBackdrop || copiedBackup || pr.gpuSubmitted) {
+            gpu.context->Flush(); // the panels' copies and comparisons start now, in one submission
+            ++stats.flushes;
+        }
+        if (needPrimaryScreen)
+            capture.Release(); // after the Flush (see above)
+        if (pr.status == PanelGlassHost::StepResult::Ok)
+            return true;
+        if (pr.status == PanelGlassHost::StepResult::Retry)
+            Log(L"render: device lost (popup glass)");
+        stop = ToSessionEnd(pr.status);
+        return false;
+    }
+
+    bool StepFrame(const Gpu& gpu, BackdropSource& capture, GlassRenderer& renderer, BarPainter& painter, PanelGlassHost& panelHost,
+                   GenieRenderer& genieRenderer, const HANDLE* handles, bool& pendingSnap, Bar::SessionEnd& stop)
+    {
+        const bool owed = barOwed || owedBody || owedMusic || panelHost.AnyOwed();
+        const bool paced = animating || panelsMoving || owed || genieActive;
         const bool readback = renderer.ReadbackPending() || panelHost.AnyReadbackPending();
         const bool pollCapture = (!paused && capture.RequiresPolling()) || panelHost.AnyCaptureRequiresPolling();
-        if (WaitNextRenderTick(paced, readback, anyScreenPaused, pollCapture, snap.settings.showClock, snap.settings.showClockSeconds, pendingSnap, handles,
-                               tick) == WAIT_OBJECT_0) {
+        if (WaitNextRenderTick(paced, readback, anyScreenPaused, pollCapture, panelHost.InkDue(), snap.settings.showClock, snap.settings.showClockSeconds,
+                               pendingSnap, handles, tick) == WAIT_OBJECT_0) {
             stop = Bar::SessionEnd::Exit;
             return false;
         }
@@ -526,7 +623,7 @@ struct BarRender {
         LARGE_INTEGER t0;
         QueryPerformanceCounter(&t0);
         CopyLatestSnapshot();
-        if (snap.hmonitor != captureMonitor || snap.displayGeneration != captureGeneration || RemoteVisible() != remote) {
+        if (CaptureSourceChanged()) {
             stop = Bar::SessionEnd::Switch; // selected display or its capture source changed
             return false;
         }
@@ -550,7 +647,7 @@ struct BarRender {
         if (ProbeCaptureRecovery(gpu, needPrimaryScreen, capture.KeepsOwnWindowsOut(), GetTickCount64(), stop))
             return false;
         if (!snap.visible)
-            return RenderHiddenSessionStep(gpu, renderer, capture, panelHost, frame, needPrimaryScreen, t0, stop);
+            return RenderHiddenSessionStep(gpu, renderer, capture, panelHost, genieRenderer, frame, needPrimaryScreen, t0, stop);
         if (wasHidden) {
             wasHidden = false;
             readyStalledSinceMs = 0;
@@ -572,30 +669,16 @@ struct BarRender {
             backdropAt = snap.window;
             missedFrame = false;
         }
-        const bool copiedBackup = !freeze && panelHost.KeepFrame(frame, panelHost.HasScreenPanelOnCaptureMonitor(snap.panels));
-        const double p0 = ElapsedMs(t0);
-        const PanelGlassHost::RenderResult pr =
-            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, source.get(), tick, capture.KeepsOwnWindowsOut());
-        panelsMoving = pr.moving;
-        if (!snap.panels.empty())
-            stats.panelsMs.push_back(ElapsedMs(t0) - p0);
-        source = nullptr;
-        if (frame != nullptr || hadBackdrop || copiedBackup || pr.gpuSubmitted) {
-            gpu.context->Flush(); // the panels' copies and comparisons start now, in one submission
-            ++stats.flushes;
-        }
-        if (needPrimaryScreen)
-            capture.Release(); // after the Flush (see above)
-        if (pr.status != PanelGlassHost::StepResult::Ok) {
-            if (pr.status == PanelGlassHost::StepResult::Retry)
-                Log(L"render: device lost (popup glass)");
-            stop = ToSessionEnd(pr.status);
+        if (!RenderPanelsAndCheckLost(gpu, capture, panelHost, frame, source, needPrimaryScreen, hadBackdrop, t0, stop))
             return false;
-        }
-        if (CheckBlackBackdrop(renderer) || !DrawBarFrame(renderer, painter, panelHost, forceGlass, hadBackdrop, t0)) {
+        CopyLatestGenieScene();
+        const double frameNowMs = ClockMs();
+        if (CheckBlackBackdrop(renderer) || !DrawBarFrame(renderer, painter, panelHost, genieRenderer, frameNowMs, forceGlass, hadBackdrop, t0)) {
             stop = Bar::SessionEnd::Retry;
             return false;
         }
+        if (!RenderGenieStep(genieRenderer, frameNowMs, true, stop))
+            return false;
         return true;
     }
 
@@ -608,6 +691,7 @@ struct BarRender {
         captureMonitor = snap.hmonitor;
         captureGeneration = snap.displayGeneration;
         remote = RemoteVisible();
+        remoteBackdropMode = RemoteBackdropMode(snap.settings);
         Bar::SessionEnd stop = Bar::SessionEnd::Switch;
         std::unique_ptr<BackdropSource> capture = SelectInitialCapture(gpu, stop);
         if (!capture)
@@ -620,11 +704,12 @@ struct BarRender {
             gpu, captureMonitor, bar.wake_, bar.frame_, remote, bar.debugCapturable_, capture->KeepsOwnWindowsOut(),
             [this](const Gpu& g, HWND hwnd, int width, int height, bool desktop) { return bar.TryCreatePanelGlass(g, hwnd, width, height, desktop); },
             [this](bool visible) { return bar.ShowOwnWindowsToCapture(visible); });
+        GenieRenderer genieRenderer(gpu);
         Log(L"render: started on %s, window %ldx%ld", gpu.adapterName.c_str(), snap.window.right - snap.window.left, snap.window.bottom - snap.window.top);
 
         HANDLE handles[] = {bar.quit_, bar.wake_, bar.frame_};
         bool pendingSnap = !snap.visible;
-        while (StepFrame(gpu, *capture, renderer, painter, panelHost, handles, pendingSnap, stop)) {}
+        while (StepFrame(gpu, *capture, renderer, painter, panelHost, genieRenderer, handles, pendingSnap, stop)) {}
         return stop;
     }
 
@@ -635,6 +720,7 @@ struct BarRender {
     HMONITOR captureMonitor = nullptr;
     unsigned captureGeneration = 0;
     bool remote = false;
+    std::wstring remoteBackdropMode = L"desktop";
     bool blackOut = false;
     bool freeze = false;
 
@@ -650,6 +736,10 @@ struct BarRender {
     RECT backdropAt{};
     bool missedFrame = false;
     bool panelsMoving = false, barOwed = false, paused = false, anyScreenPaused = false, wasHidden = false;
+    bool genieActive = false;
+    bool barHadGenie = false;
+    GenieSceneSnapshot genieSnap;
+    uint64_t seenGenieSeq = 0;
     bool wasGlass = false, wasBody = false, wasMusic = false;
     bool owedBody = false, owedMusic = false, pendingBackdropDirty = false;
     double readyStalledSinceMs = 0;

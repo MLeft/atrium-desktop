@@ -144,6 +144,10 @@ add_executable(launchpad_model_tests launchpad_model.cpp)
 target_link_libraries(launchpad_model_tests PRIVATE atrium_core_lib)
 add_test(NAME launchpad_model COMMAND launchpad_model_tests)
 
+add_executable(launchpad_categories_tests launchpad_categories.cpp)
+target_link_libraries(launchpad_categories_tests PRIVATE atrium_core_lib)
+add_test(NAME launchpad_categories COMMAND launchpad_categories_tests)
+
 add_executable(media_model_tests media_model.cpp)
 target_link_libraries(media_model_tests PRIVATE atrium_core_lib)
 add_test(NAME media_model COMMAND media_model_tests)
@@ -224,3 +228,35 @@ add_test(NAME stage_watch COMMAND stage_watch_tests)
 add_executable(app_catalog_rules_tests app_catalog_rules.cpp)
 target_link_libraries(app_catalog_rules_tests PRIVATE atrium_core_lib)
 add_test(NAME app_catalog_rules COMMAND app_catalog_rules_tests)
+
+add_executable(genie_quad_tests genie_quad.cpp)
+target_link_libraries(genie_quad_tests PRIVATE atrium_core_lib)
+add_test(NAME genie_quad COMMAND genie_quad_tests)
+
+add_executable(genie_mesh_tests genie_mesh.cpp)
+target_link_libraries(genie_mesh_tests PRIVATE atrium_core_lib)
+add_test(NAME genie_mesh COMMAND genie_mesh_tests)
+
+add_executable(privilege_lifecycle_tests privilege_lifecycle.cpp)
+target_link_libraries(privilege_lifecycle_tests PRIVATE atrium_core_lib)
+add_test(NAME privilege_lifecycle COMMAND privilege_lifecycle_tests)
+set_tests_properties(privilege_lifecycle PROPERTIES TIMEOUT 20)
+
+add_executable(shell_launch_tests shell_launch.cpp)
+target_link_libraries(shell_launch_tests PRIVATE atrium_core_lib)
+add_test(NAME shell_launch COMMAND shell_launch_tests)
+
+add_executable(desktop_agent_tests desktop_agent.cpp)
+target_link_libraries(desktop_agent_tests PRIVATE atrium_core_lib)
+add_test(NAME desktop_agent COMMAND desktop_agent_tests)
+set_tests_properties(desktop_agent PROPERTIES TIMEOUT 30)
+
+add_executable(desktop_agent_e2e_tests desktop_agent_e2e.cpp)
+target_link_libraries(desktop_agent_e2e_tests PRIVATE atrium_core_lib)
+add_test(NAME desktop_agent_e2e COMMAND desktop_agent_e2e_tests)
+set_tests_properties(desktop_agent_e2e PROPERTIES TIMEOUT 30)
+
+add_executable(desktop_agent_races_tests desktop_agent_races.cpp)
+target_link_libraries(desktop_agent_races_tests PRIVATE atrium_core_lib)
+add_test(NAME desktop_agent_races COMMAND desktop_agent_races_tests)
+set_tests_properties(desktop_agent_races PROPERTIES TIMEOUT 25)

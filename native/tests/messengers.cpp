@@ -1,6 +1,7 @@
 #include "notice_actions.h"
 #include "shell/messengers.h"
 #include "shell/notification_listener.h"
+#include "shell/tray_model.h"
 #include "shell/wechat_source.h"
 #include "ui/notification_layout.h"
 
@@ -282,6 +283,157 @@ void CheckToastDiff()
             "toast diff");
 }
 
+void CheckMsixNoticeMatching()
+{
+    Require(ExtractPackageFamilyName(L"30904jthinking.EffishMail_vnfbjjvc1q4p6!App") == L"30904jthinking.effishmail_vnfbjjvc1q4p6",
+            "#160: ExtractPackageFamilyName extracts lowercase family from AUMID");
+    Require(ExtractPackageFamilyName(L"C:\\Program Files\\WindowsApps\\30904JThinking.EffishMail_0.2.6.0_x64__vnfbjjvc1q4p6\\EffishMail.exe") ==
+                L"30904jthinking.effishmail_vnfbjjvc1q4p6",
+            "#160: ExtractPackageFamilyName extracts lowercase family from WindowsApps exe");
+    Require(ExtractPackageFamilyName(L"D:\\Apps\\WindowsApps\\Foo.Bar_1.2.3_x64_res_pub\\app.exe") == L"foo.bar_pub",
+            "#160: ExtractPackageFamilyName skips version/arch/resource segments");
+    Require(ExtractPackageFamilyName(L"NoUnderscore!App").empty() && ExtractPackageFamilyName(L"C:\\Program Files\\Vendor\\App.exe").empty(),
+            "#160: ExtractPackageFamilyName rejects non-MSIX strings");
+
+    Notice effish;
+    effish.source = L"windows";
+    effish.app = L"邮件鱼";
+    effish.appId = L"30904jthinking.EffishMail_vnfbjjvc1q4p6!App";
+    effish.action = L"app:30904jthinking.EffishMail_vnfbjjvc1q4p6!App";
+
+    TrayIcon effishIcon;
+    effishIcon.exe = L"c:\\program files\\windowsapps\\30904jthinking.effishmail_0.2.6.0_x64__vnfbjjvc1q4p6\\effishmail.exe";
+    effishIcon.tip = L"";
+    Require(TrayIconMatchesNotice(effishIcon, effish), "#160: localized EffishMail notice matches WindowsApps tray icon via package family");
+
+    TrayIcon otherPublisherIcon;
+    otherPublisherIcon.exe = L"c:\\program files\\windowsapps\\other.effishmail_0.2.6.0_x64__aaaaaaaaaaaaa\\effishmail.exe";
+    Require(!TrayIconMatchesNotice(otherPublisherIcon, effish), "#160: different MSIX package family does not match");
+
+    Notice hostNotice;
+    hostNotice.trayHostKey = L"host-1";
+    TrayIcon hostIcon;
+    hostIcon.hostKey = L"host-1";
+    Require(TrayIconMatchesNotice(hostIcon, hostNotice), "#160: trayHostKey still matches hosted icon");
+}
+
+void CheckWpnWatcherHelpers()
+{
+    Require(kWpnSelfEchoMs == 400, "#246: self-echo guard is 400 ms");
+    Require(IsWpnDatabaseFile(L"wpndatabase.db") && IsWpnDatabaseFile(L"WPNDATABASE.DB-WAL") && IsWpnDatabaseFile(L"sub\\wpndatabase.db-journal"),
+            "#246: IsWpnDatabaseFile recognizes WPN SQLite database files");
+    Require(!IsWpnDatabaseFile(L"wpndatabase.db-shm") && !IsWpnDatabaseFile(L"wpndatabase.db.tmp") && !IsWpnDatabaseFile(L"other.db"),
+            "#246: IsWpnDatabaseFile ignores shm and unrelated files");
+
+    Require(WpnNoOpBackoffMs(0) == kWpnSelfEchoMs && WpnNoOpBackoffMs(1) == 5000 && WpnNoOpBackoffMs(2) == 15000 && WpnNoOpBackoffMs(3) == 45000 &&
+                WpnNoOpBackoffMs(4) == 120000 && WpnNoOpBackoffMs(8) == 120000,
+            "#246: WpnNoOpBackoffMs grows and caps exponential suppression");
+
+    int streak = 0;
+    Require(NextWpnSuppressUntil(1000, 0, true, false, streak) == 6000 && streak == 1, "#246: first no-op dir trigger backs off 5s");
+    Require(NextWpnSuppressUntil(10000, 6000, true, false, streak) == 25000 && streak == 2, "#246: second no-op dir trigger backs off 15s");
+    Require(NextWpnSuppressUntil(30000, 25000, true, true, streak) == 30000 + kWpnSelfEchoMs && streak == 0,
+            "#246: changed poll resets backoff streak and sets self-echo guard");
+    streak = 2;
+    Require(NextWpnSuppressUntil(40000, 50000, false, false, streak) == 50000 && streak == 2,
+            "#246: fallback poll inside suppression window preserves dir no-op streak");
+    Require(NextWpnSuppressUntil(50000, 50000, false, false, streak) == 50000 + kWpnSelfEchoMs && streak == 0,
+            "#246: quiet fallback poll at suppression expiry resets dir no-op streak");
+    streak = 4;
+    Require(NextWpnSuppressUntil(340000, 50000, false, false, streak) == 340000 + kWpnSelfEchoMs && streak == 0,
+            "#246: quiet fallback poll after suppression expiry resets dir no-op streak");
+
+    const WpnWatchErrorAction pending = ClassifyWpnWatchError(ERROR_IO_INCOMPLETE);
+    Require(pending.keepPending && !pending.reissue && !pending.close && !pending.rescanNeeded, "#246: ERROR_IO_INCOMPLETE keeps watch pending");
+    const WpnWatchErrorAction enumDir = ClassifyWpnWatchError(ERROR_NOTIFY_ENUM_DIR);
+    Require(!enumDir.keepPending && enumDir.reissue && !enumDir.close && enumDir.rescanNeeded, "#246: ERROR_NOTIFY_ENUM_DIR reissues watch and forces rescan");
+    const WpnWatchErrorAction fatal = ClassifyWpnWatchError(ERROR_ACCESS_DENIED);
+    Require(!fatal.keepPending && !fatal.reissue && fatal.close && !fatal.rescanNeeded, "#246: fatal watch error closes watcher without rescan");
+
+    Require(NextWpnWaitMs(1000, true, true, 1200, 500, false) == 200, "#246: pending debounced dir poll waits until due tick");
+    Require(NextWpnWaitMs(1500, true, true, 1200, 500, false) == 0, "#246: overdue pending dir poll runs immediately");
+    Require(NextWpnWaitMs(10000, true, false, 0, 9000, false) == kWpnIdleFallbackMs - 1000, "#246: idle watch uses 5m fallback");
+    Require(NextWpnWaitMs(10000, true, false, 0, 9000, true) == kWpnRecentFallbackMs - 1000, "#246: active-toast watch uses 30s fallback");
+    Require(NextWpnWaitMs(10000, false, false, 0, 9000, false) == kWpnNoWatchPollMs - 1000, "#246: inactive watch uses 5s fallback");
+
+    // P2-5: WPN overflow rescan (ERROR_NOTIFY_ENUM_DIR or 0-byte completion) bypasses dir suppression without inflating noOpStreak.
+    const WpnWatchConsumeResult zeroCompletion = ClassifyWpnWatchCompletion(0, false);
+    Require(!zeroCompletion.dbChanged && zeroCompletion.rescanNeeded, "P2-5: 0-byte successful completion classifies as rescanNeeded");
+    const WpnWatchConsumeResult sizedCompletion = ClassifyWpnWatchCompletion(64, true);
+    Require(sizedCompletion.dbChanged && !sizedCompletion.rescanNeeded, "P2-5: sized completion preserves dbChanged without rescanNeeded");
+
+    WpnPendingDirState suppressed;
+    ApplyWpnWatchConsume(suppressed, sizedCompletion, 1500, 5000);
+    Require(!suppressed.hasPendingDirPoll && !suppressed.pendingRescan && suppressed.pendingPollAt == 0,
+            "P2-5: normal dbChanged inside suppressDirUntil is ignored");
+
+    ApplyWpnWatchConsume(suppressed, sizedCompletion, 5000, 5000);
+    Require(suppressed.hasPendingDirPoll && !suppressed.pendingRescan && suppressed.pendingPollAt == 5000 + kWpnDebounceMs,
+            "P2-5: normal dbChanged at suppressDirUntil schedules debounced poll");
+
+    WpnPendingDirState overflow;
+    ApplyWpnWatchConsume(overflow, zeroCompletion, 1500, 5000);
+    Require(overflow.hasPendingDirPoll && overflow.pendingRescan && overflow.pendingPollAt == 1500 + kWpnDebounceMs,
+            "P2-5: 0-byte overflow rescan inside suppressDirUntil still schedules debounced poll");
+    ApplyWpnWatchConsume(overflow, {.dbChanged = false, .rescanNeeded = enumDir.rescanNeeded}, 1600, 5000);
+    Require(overflow.pendingPollAt == 1500 + kWpnDebounceMs, "P2-5: repeated overflow coalesces without pushing pendingPollAt");
+    Require(NextWpnWaitMs(1500, true, overflow.hasPendingDirPoll, overflow.pendingPollAt, 1000, false) == kWpnDebounceMs,
+            "P2-5: overflow rescan wait uses kWpnDebounceMs when watch remains active");
+    Require(NextWpnWaitMs(1500, false, overflow.hasPendingDirPoll, overflow.pendingPollAt, 1000, false) == kWpnDebounceMs,
+            "P2-5: overflow rescan wait uses kWpnDebounceMs even when Reissue fails and watcher closes");
+
+    int rescanStreak = 2;
+    Require(NextWpnSuppressUntil(1700, 5000, false, false, rescanStreak) == 5000 && rescanStreak == 2,
+            "P2-5: no-op overflow rescan inside suppression does not increment noOpStreak");
+    Require(NextWpnSuppressUntil(1700, 5000, false, true, rescanStreak) == 1700 + kWpnSelfEchoMs && rescanStreak == 0,
+            "P2-5: changed overflow rescan resets noOpStreak");
+}
+
+void CheckNoticeSourceGate()
+{
+    const NoticeSourceSettings dingOnly{.notifyDingTalk = true};
+    Require(NoticeSourceEnabled(L"dingtalk", Messenger::DingTalk, dingOnly), "DingTalk only: flash card enabled");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::DingTalk, dingOnly), "DingTalk only: Windows toast requires notifyListener");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::QQ, dingOnly), "DingTalk only: QQ toast disabled");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::None, dingOnly), "DingTalk only: generic Windows toast disabled");
+
+    const NoticeSourceSettings dingAndQq{.notifyQQ = true, .notifyDingTalk = true};
+    Require(NoticeSourceEnabled(L"dingtalk", Messenger::DingTalk, dingAndQq), "DingTalk + QQ: DingTalk flash card enabled");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::DingTalk, dingAndQq), "DingTalk + QQ: QQ never enables DingTalk Windows toasts");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::WeCom, dingAndQq), "DingTalk + QQ: QQ never enables WeCom Windows toasts");
+    Require(NoticeSourceEnabled(L"windows", Messenger::QQ, dingAndQq), "DingTalk + QQ: QQ Windows toast enabled");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::None, dingAndQq), "DingTalk + QQ: generic Windows toast disabled");
+
+    const NoticeSourceSettings dingAndListener{.notifyListener = true, .notifyDingTalk = true};
+    Require(NoticeSourceEnabled(L"dingtalk", Messenger::DingTalk, dingAndListener), "DingTalk + notifyListener: DingTalk flash card enabled");
+    Require(NoticeSourceEnabled(L"windows", Messenger::DingTalk, dingAndListener), "DingTalk + notifyListener: DingTalk Windows toast enabled");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::WeCom, dingAndListener), "DingTalk + notifyListener: WeCom Windows toast requires notifyWeCom");
+    Require(!NoticeSourceEnabled(L"windows", Messenger::QQ, dingAndListener), "DingTalk + notifyListener: QQ Windows toast requires notifyQQ");
+    Require(NoticeSourceEnabled(L"windows", Messenger::None, dingAndListener), "DingTalk + notifyListener: generic Other apps enabled");
+
+    const NoticeSourceSettings qqOnly{.notifyQQ = true};
+    Require(NoticeSourceEnabled(L"windows", Messenger::QQ, qqOnly) && !NoticeSourceEnabled(L"windows", Messenger::WeChat, qqOnly) &&
+                !NoticeSourceEnabled(L"windows", Messenger::Feishu, qqOnly) && !NoticeSourceEnabled(L"windows", Messenger::None, qqOnly),
+            "QQ only enables QQ Windows toasts");
+
+    const NoticeSourceSettings wechatOnly{.notifyWeChat = true};
+    Require(NoticeSourceEnabled(L"wechat", Messenger::WeChat, wechatOnly) && !NoticeSourceEnabled(L"windows", Messenger::WeChat, wechatOnly),
+            "WeChat dedicated source follows notifyWeChat without Windows toast leak");
+
+    const NoticeSourceSettings feishuOnly{.notifyFeishu = true};
+    Require(NoticeSourceEnabled(L"feishu", Messenger::Feishu, feishuOnly) && !NoticeSourceEnabled(L"windows", Messenger::Feishu, feishuOnly),
+            "Feishu dedicated source follows notifyFeishu without Windows toast leak");
+
+    const NoticeSourceSettings listenerOnly{.notifyListener = true};
+    Require(NoticeSourceEnabled(L"windows", Messenger::None, listenerOnly) && !NoticeSourceEnabled(L"windows", Messenger::WeChat, listenerOnly) &&
+                !NoticeSourceEnabled(L"windows", Messenger::Feishu, listenerOnly) && !NoticeSourceEnabled(L"windows", Messenger::QQ, listenerOnly),
+            "Other apps enables generic Windows toasts without bypassing per-messenger toggles");
+
+    const NoticeSourceSettings barOff{.bar = false, .notifyListener = true, .notifyQQ = true};
+    Require(NoticeSourceEnabled(L"atrium", Messenger::None, dingOnly) && !NoticeSourceEnabled(L"atrium", Messenger::None, barOff),
+            "atrium notices follow bar visibility");
+}
+
 } // namespace
 
 int main()
@@ -313,7 +465,7 @@ int main()
     alerts.Noticed(Messenger::WeCom, 31000);
     require(alerts.Due(34000).empty(), "a card with the text follows: no plain card");
     alerts.Noticed(Messenger::QQ, 50000);
-    require(alerts.Flash(Messenger::QQ, 52000), "a QQ burst");
+    require(!alerts.Flash(Messenger::QQ, 52000), "QQ flashes do not synthesize textless notification cards");
     require(alerts.Due(56000).empty(), "a card just before the flash counts too");
     bool waiting = false;
     require(alerts.Flash(Messenger::WeChat, 60000) && alerts.Due(61000, &waiting).empty() && waiting, "still waiting");
@@ -321,13 +473,18 @@ int main()
     require(alerts.Due(65000, &waiting).empty() && !waiting, "cancelled burst produces no plain card");
     require(alerts.Flash(Messenger::WeChat, 66000), "flash after cancel begins a new burst");
 
-    // Multi-instance isolation (two WeChat/QQ PIDs).
+    // Multi-instance isolation for apps that still use flash-only fallback cards.
     MessengerAlerts multi;
-    require(multi.Flash(Messenger::QQ, 1000, 101) && multi.Flash(Messenger::QQ, 1100, 202), "two QQ PIDs begin independent flash bursts");
-    multi.Noticed(Messenger::QQ, 1200, 101);
+    require(multi.Flash(Messenger::WeCom, 1000, 101) && multi.Flash(Messenger::WeCom, 1100, 202), "two WeCom PIDs begin independent flash bursts");
+    multi.Noticed(Messenger::WeCom, 1200, 101);
     multi.Cancel(Messenger::WeChat, 303);
     const auto dueMulti = multi.DueInstances(5000);
-    require(dueMulti.size() == 1 && dueMulti[0] == (MessengerAlerts::DueAlert{Messenger::QQ, 202}), "noticed/cancel on PID 101 does not suppress PID 202");
+    require(dueMulti.size() == 1 && dueMulti[0] == (MessengerAlerts::DueAlert{Messenger::WeCom, 202}), "noticed/cancel on PID 101 does not suppress PID 202");
+    MessengerAlerts qqFlashes;
+    for (ULONGLONG now : {1000ull, 1500ull, 12000ull, 30000ull}) {
+        require(!qqFlashes.Flash(Messenger::QQ, now, 101) && !qqFlashes.Flash(Messenger::QQ, now, 202), "flashing QQ accounts do not arm fallback cards");
+        require(qqFlashes.DueInstances(now + 4000).empty(), "repeated unread QQ flashes never create blank reminder cards");
+    }
     require(multi.Flash(Messenger::WeChat, 10000, 111) && multi.Flash(Messenger::WeChat, 10100, 222), "two WeChat PIDs begin independent flash bursts");
     multi.Cancel(Messenger::WeChat, 111);
     const auto dueWeChat = multi.DueInstances(14000);
@@ -346,6 +503,9 @@ int main()
     CheckWeChatThrottle();
     CheckNoticeRouting();
     CheckToastDiff();
+    CheckMsixNoticeMatching();
+    CheckWpnWatcherHelpers();
+    CheckNoticeSourceGate();
     if (g_failed)
         return 1;
     std::cout << "messengers: all checks passed\n";

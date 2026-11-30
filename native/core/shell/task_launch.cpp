@@ -1,13 +1,14 @@
 // Task launch, single-instance fallback, window activation, and file opening helpers.
 #include "shell/task_model.h"
 #include "shell/shell_icon.h"
+#include "shell/shell_launch.h"
 #include "shell/task_rules.h"
 
 #include "log.h"
+#include "win32_path.h"
 
 #include <windows.h>
 #include <dwmapi.h>
-#include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
@@ -30,18 +31,6 @@
 namespace atrium::detail {
 
 namespace {
-
-struct ComScope {
-    bool owned;
-    explicit ComScope(DWORD flags = COINIT_APARTMENTTHREADED) : owned(SUCCEEDED(CoInitializeEx(nullptr, flags))) {}
-    ComScope(const ComScope&) = delete;
-    ComScope& operator=(const ComScope&) = delete;
-    ~ComScope()
-    {
-        if (owned)
-            CoUninitialize();
-    }
-};
 
 // Quotes a single command-line argument according to CommandLineToArgvW rules.
 std::wstring QuoteArg(const std::wstring& arg)
@@ -209,7 +198,6 @@ private:
                     continue;
                 lk.unlock();
                 Log(L"tasks: %s showed no window from its tray icon: started", PathFindFileNameW(job.exe.c_str()));
-                const ComScope fallbackCom(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
                 const bool started = ExecTaskLaunch(job.plan->file, job.plan->args, job.plan->dir, true);
                 lk.lock();
                 if (!started || stop_ || gen_ != gen)
@@ -308,14 +296,22 @@ std::wstring TaskProcessImagePath(HANDLE process)
 
 bool ExecTaskLaunch(const std::wstring& file, const std::wstring& args, const std::wstring& dir, bool noAsync)
 {
-    SHELLEXECUTEINFOW sei{sizeof(sei)};
-    sei.fMask = SEE_MASK_FLAG_NO_UI | (noAsync ? SEE_MASK_NOASYNC : 0);
-    sei.lpFile = file.c_str();
-    sei.lpParameters = args.empty() ? nullptr : args.c_str();
-    sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
-    sei.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExW(&sei)) {
-        Log(L"tasks: launch of %s failed (%lu)", file.c_str(), GetLastError());
+    LaunchRequest req;
+    req.target = file;
+    req.parameters = args;
+    req.workingDirectory = dir;
+    if (file.starts_with(L"shell:AppsFolder\\"))
+        req.kind = LaunchTargetKind::AppUserModelId;
+    else if (IsLink(file))
+        req.kind = LaunchTargetKind::Shortcut;
+    else
+        req.kind = LaunchTargetKind::Executable;
+    req.privilege = LaunchPrivilege::ShellDefault;
+    req.noAsync = noAsync;
+
+    const LaunchResult result = ShellLaunch(req);
+    if (result.outcome != LaunchOutcome::Succeeded) {
+        Log(L"tasks: launch of %s failed (%lu)", file.c_str(), result.error);
         return false;
     }
     Log(L"tasks: started %s", file.c_str());
@@ -339,28 +335,50 @@ bool ProcessRuns(const std::wstring& exe)
     return found;
 }
 
-std::optional<LaunchPlan> BuildLaunchPlan(const PinnedApp* pin, const std::wstring& aumid, const std::wstring& exePath, const std::wstring& key)
+namespace {
+
+std::wstring ParentDirOf(const std::wstring& path) { return ParentDirectoryPath(path); }
+
+std::optional<LaunchPlan> BuildPinnedLaunchPlan(const PinnedApp& pin, const std::wstring& relaunchCommand)
 {
-    if (pin) {
-        if (!pin->path.empty() && IsPackagedPath(pin->path) && !IsLink(pin->path)) {
-            const std::wstring id = !pin->aumid.empty() ? pin->aumid : PackagedAumidForExe(pin->path);
-            if (!id.empty())
-                return LaunchPlan{AppsFolderPath(id), {}, {}};
-            Log(L"tasks: pin %s is a packaged program without an app id", pin->name.c_str());
-        }
-        if (!pin->path.empty()) {
-            const bool link = IsLink(pin->path);
-            const size_t slash = link ? std::wstring::npos : pin->path.find_last_of(L"\\/");
-            return LaunchPlan{pin->path, link ? std::wstring() : pin->args, slash == std::wstring::npos ? std::wstring() : pin->path.substr(0, slash)};
-        }
-        if (!pin->aumid.empty())
-            return LaunchPlan{AppsFolderPath(pin->aumid), {}, {}};
-        Log(L"tasks: pin %s has nothing to launch", pin->name.c_str());
-        return std::nullopt;
+    if (!pin.path.empty() && IsPackagedPath(pin.path) && !IsLink(pin.path)) {
+        const std::wstring id = !pin.aumid.empty() ? pin.aumid : PackagedAumidForExe(pin.path);
+        if (!id.empty())
+            return LaunchPlan{AppsFolderPath(id), {}, {}};
+        Log(L"tasks: pin %s is a packaged program without an app id", pin.name.c_str());
+    }
+    if (!pin.path.empty() && !IsLink(pin.path) && pin.args.empty() && IsWebApp(pin.aumid, pin.args)) {
+        std::wstring relaunchExe, relaunchArgs;
+        if (!relaunchCommand.empty() && SplitCommandLine(relaunchCommand, relaunchExe, relaunchArgs))
+            return LaunchPlan{relaunchExe, relaunchArgs, ParentDirOf(relaunchExe)};
+        if (!pin.aumid.empty())
+            return LaunchPlan{AppsFolderPath(pin.aumid), {}, {}};
+    }
+    if (!pin.path.empty()) {
+        const bool link = IsLink(pin.path);
+        return LaunchPlan{pin.path, link ? std::wstring() : pin.args, link ? std::wstring() : ParentDirOf(pin.path)};
+    }
+    if (!pin.aumid.empty())
+        return LaunchPlan{AppsFolderPath(pin.aumid), {}, {}};
+    Log(L"tasks: pin %s has nothing to launch", pin.name.c_str());
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<LaunchPlan> BuildLaunchPlan(const PinnedApp* pin, const std::wstring& aumid, const std::wstring& exePath, const std::wstring& key,
+                                          const std::wstring& relaunchCommand)
+{
+    if (pin)
+        return BuildPinnedLaunchPlan(*pin, relaunchCommand);
+    if (!relaunchCommand.empty() && IsWebApp(aumid, relaunchCommand)) {
+        std::wstring relaunchExe, relaunchArgs;
+        if (SplitCommandLine(relaunchCommand, relaunchExe, relaunchArgs))
+            return LaunchPlan{relaunchExe, relaunchArgs, ParentDirOf(relaunchExe)};
     }
     const bool packaged = IsPackagedPath(exePath);
     if (!exePath.empty() && !packaged)
-        return LaunchPlan{exePath, {}, {}};
+        return LaunchPlan{exePath, {}, ParentDirOf(exePath)};
     const std::wstring resolvedAumid = !aumid.empty() ? aumid : packaged ? PackagedAumidForExe(exePath) : std::wstring();
     if (!resolvedAumid.empty())
         return LaunchPlan{AppsFolderPath(resolvedAumid), {}, {}};
@@ -377,7 +395,7 @@ bool OpenFilesWithTaskApp(const std::wstring& desktopExe, const std::wstring& au
         for (const auto& f : files)
             args += (args.empty() ? L"" : L" ") + QuoteArg(f);
         Log(L"tasks: opening %zu file(s) with %s", files.size(), desktopExe.c_str());
-        return ExecTaskLaunch(desktopExe, args, {});
+        return ExecTaskLaunch(desktopExe, args, ParentDirectoryPath(desktopExe));
     }
     if (aumid.empty())
         return false;

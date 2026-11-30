@@ -35,6 +35,20 @@ struct TaskItem {
 
 bool AllowsMultipleWindows(const PinnedApp& app);
 
+enum class CloseAction { SkipDisabled, SendWmClose, PostSysCommandClose };
+using CloseWindowDecision = CloseAction;
+
+// Chooses how CloseWindow() requests closure: windows without WS_SYSMENU drop
+// SC_CLOSE in DefWindowProc and require WM_CLOSE directly.
+inline CloseWindowDecision DecideCloseWindow(LONG_PTR style, bool hasCaption, bool hung, UINT scCloseMenuState)
+{
+    if ((style & WS_SYSMENU) == 0)
+        return CloseAction::SendWmClose;
+    if (!hung && hasCaption && scCloseMenuState != UINT(-1) && (scCloseMenuState & (MF_DISABLED | MF_GRAYED)) != 0)
+        return CloseAction::SkipDisabled;
+    return CloseAction::PostSysCommandClose;
+}
+
 class TaskModel {
 public:
     // Calls `onChanged` on the UI thread (coalesced, at most every ~30 ms)
@@ -131,7 +145,8 @@ std::wstring PackagedAumidForExe(const std::wstring& exe);
 std::wstring TaskProcessImagePath(HANDLE process);
 bool ExecTaskLaunch(const std::wstring& file, const std::wstring& args, const std::wstring& dir, bool noAsync = false);
 bool ProcessRuns(const std::wstring& exe);
-std::optional<LaunchPlan> BuildLaunchPlan(const PinnedApp* pin, const std::wstring& aumid, const std::wstring& exePath, const std::wstring& key);
+std::optional<LaunchPlan> BuildLaunchPlan(const PinnedApp* pin, const std::wstring& aumid, const std::wstring& exePath, const std::wstring& key,
+                                          const std::wstring& relaunchCommand = {});
 bool OpenFilesWithTaskApp(const std::wstring& desktopExe, const std::wstring& aumid, const std::vector<std::wstring>& files);
 bool SendTaskSysCommand(HWND h, WPARAM command);
 void RaiseTaskWindow(HWND h, HWND ui, UINT restoreMsg, const std::function<void(HWND)>& deferActivate, const std::function<bool(HWND)>& isPending);
@@ -145,6 +160,9 @@ struct TaskWinInfo {
     ULONGLONG created = 0;
     bool webApp = false;
     std::wstring launcher;
+    std::wstring relaunchCommand;
+    std::wstring relaunchIcon;
+    std::wstring relaunchName;
 };
 
 struct TaskPin {
@@ -152,6 +170,7 @@ struct TaskPin {
     std::wstring key, target, exe, aumid;
     bool multipleWindows = false;
     bool specific = false;
+    bool webApp = false;
 };
 
 std::wstring TaskHwndKey(HWND h);
@@ -167,6 +186,8 @@ TaskPin ResolveTaskPin(const PinnedApp& app);
 // Background icon and display-name worker (task_model_icons.cpp).
 struct TaskIconSource {
     std::wstring aumid, pinPath, exePath;
+    std::wstring relaunchIcon, relaunchName;
+    bool webApp = false;
     std::vector<HWND> hwnds;
     std::wstring Signature() const;
 };

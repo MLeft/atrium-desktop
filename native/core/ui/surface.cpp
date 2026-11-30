@@ -25,6 +25,12 @@ GlassHost* g_host = nullptr;
 bool g_capturable = false, g_captureVisible = false;
 std::vector<Surface*> g_all;
 
+bool HasPendingUserInput()
+{
+    MSG msg{};
+    return PeekMessageW(&msg, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) || PeekMessageW(&msg, nullptr, WM_MOUSEFIRST, WM_MOUSELAST, PM_NOREMOVE);
+}
+
 } // namespace
 
 // ---- Surface -----------------------------------------------------------------
@@ -294,6 +300,52 @@ bool Surface::HandleMouse(UINT m, LPARAM& l)
     return false;
 }
 
+bool Surface::HandleFrameMessage(UINT m, WPARAM w)
+{
+    switch (m) {
+    case WM_TIMER:
+        if (w == kHideTimer) {
+            FinishHide();
+            return true;
+        }
+        if (w == kGlassWaitTimer) {
+            KillTimer(hwnd_, kGlassWaitTimer);
+            if (visible_ && !glassReady_ && (ClockMs() - shownMs_) >= kGlassWaitMs) {
+                Invalidate(); // a plain panel if the glass still has not come
+                if (onReady)
+                    onReady();
+            }
+            return true;
+        }
+        return false;
+    case WM_SURFACE_FRAME:
+        if (visible_) {
+            if (HasPendingUserInput())
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            else
+                Paint();
+        }
+        return true;
+    case WM_GLASS_PRESENTED:
+        if (presentPending_ && unsigned(w) >= presentGen_)
+            Present();
+        return true;
+    case WM_GLASS_READY:
+        if (AcceptGlassReadyMessage(glassReady_, visible_, hiding_, unsigned(w), glassShown_)) {
+            glassReady_ = true;
+            KillTimer(hwnd_, kGlassWaitTimer);
+            if (visible_) {
+                Invalidate();
+                if (onReady)
+                    onReady();
+            }
+        }
+        return true;
+    case WM_GLASS_INK: SetInk(w != 0, InkFor(hwnd_)); return true;
+    default: return false;
+    }
+}
+
 LRESULT CALLBACK Surface::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     auto* self = reinterpret_cast<Surface*>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -301,40 +353,8 @@ LRESULT CALLBACK Surface::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return DefWindowProcW(h, m, w, l);
     if (self->clickThrough_ && m == WM_NCHITTEST)
         return HTTRANSPARENT;
-    switch (m) {
-    case WM_TIMER:
-        if (w == kHideTimer) {
-            self->FinishHide();
-            return 0;
-        }
-        if (w == kGlassWaitTimer) {
-            KillTimer(h, kGlassWaitTimer);
-            self->Invalidate(); // a plain panel if the glass still has not come
-            if (self->onReady && !self->glassReady_)
-                self->onReady();
-            return 0;
-        }
-        break;
-    case WM_SURFACE_FRAME:
-        if (self->visible_)
-            self->Paint();
+    if (self->HandleFrameMessage(m, w))
         return 0;
-    case WM_GLASS_PRESENTED:
-        if (self->presentPending_ && unsigned(w) >= self->presentGen_)
-            self->Present();
-        return 0;
-    case WM_GLASS_READY:
-        if (!self->glassReady_ && self->visible_) {
-            self->glassReady_ = true;
-            KillTimer(h, kGlassWaitTimer);
-            self->Invalidate();
-            if (self->onReady)
-                self->onReady();
-        }
-        return 0;
-    case WM_GLASS_INK: self->SetInk(w != 0, InkFor(h)); return 0;
-    default: break;
-    }
     if (self->HandleMouse(m, l))
         return 0;
     if (self->message) {
@@ -459,8 +479,7 @@ void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop)
         visible_ = true;
         failedFrames_ = 0;
         firstPaint_ = !wasHiding;
-        if (!wasHiding)
-            StartGlassWait();
+        StartGlassWait();
         ShowWindow(hwnd_, activate && activatable_ ? SW_SHOW : SW_SHOWNOACTIVATE);
     }
     if (!desktopLayer_)
@@ -474,8 +493,8 @@ void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop)
         ++pop_;
     if (EnsureDevice() && pop)
         PopVisual(shared_->dcomp.get(), visual_.get(), true, float(PopOrigin(anchor).x), float(PopOrigin(anchor).y));
-    Paint();
     PublishPanel();
+    Paint();
     if (!wasVisible && glassReady_ && onReady)
         onReady();
 }
@@ -519,6 +538,7 @@ void Surface::ReserveResize(D2D1_SIZE_F sizeDip)
 
 void Surface::Hide(bool animate)
 {
+    KillTimer(hwnd_, kGlassWaitTimer);
     if (!visible_)
         return;
     visible_ = false;
@@ -557,6 +577,8 @@ void Surface::SetInk(bool dark, const InkGrid& grid)
     double now = ClockMs();
     // Not on screen yet (or a new grid): the ink is just taken.
     bool snap = !visible_ || !glassReady_;
+    if (!snap && dark == darkInk_ && grid == inkGrid_)
+        return;
     darkInk_ = dark;
     if (snap)
         inkAll_ = InkFade{};
@@ -566,7 +588,12 @@ void Surface::SetInk(bool dark, const InkGrid& grid)
     inkGrid_ = grid;
     for (size_t i = 0; i < inkCells_.size(); ++i)
         inkCells_[i].Target(grid.dark[i] ? 1.f : 0.f, now);
-    Invalidate();
+    if (!visible_)
+        return;
+    if (HasPendingUserInput())
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    else
+        Invalidate();
 }
 
 void Surface::Invalidate()
@@ -651,7 +678,7 @@ void Surface::RecoverDevice()
 
 void Surface::SetupCanvasInk(Canvas& c)
 {
-    c.panel = !g_host || (!glassReady_ && c.now - shownMs_ > kGlassWaitMs);
+    c.panel = ShouldUsePlainPanel(g_host != nullptr, glassReady_, c.now, shownMs_, kGlassWaitMs);
     if (c.panel) {
         c.theme = Theme::Panel();
         c.inkDark = c.theme.light ? 1.f : 0.f;

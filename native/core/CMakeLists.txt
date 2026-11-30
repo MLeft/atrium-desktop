@@ -24,6 +24,8 @@ atrium_shader(glass.hlsl ps_5_0 PS g_GlassPS glass_ps.h)
 atrium_shader(glass.hlsl ps_5_0 PSBasic g_GlassBasicPS glass_basic_ps.h)
 atrium_shader(compare.hlsl cs_5_0 CS g_CompareCS compare_cs.h)
 atrium_shader(backdrop_edge.hlsl ps_5_0 PS g_BackdropEdgePS backdrop_edge_ps.h)
+atrium_shader(genie.hlsl vs_5_0 VS g_GenieVS genie_vs.h)
+atrium_shader(genie.hlsl ps_5_0 PS g_GeniePS genie_ps.h)
 add_custom_target(atrium_shaders DEPENDS ${shader_headers})
 
 add_library(atrium_core_lib STATIC
@@ -41,6 +43,7 @@ add_library(atrium_core_lib STATIC
     notice_actions.cpp
     extras_host.cpp
     guard_process.cpp
+    lifecycle_server.cpp
     near_hover.cpp
     log.cpp
     settings.cpp
@@ -49,6 +52,7 @@ add_library(atrium_core_lib STATIC
     localization.cpp
     shell/ime_status.cpp
     shell/keyboard_hook.cpp
+    shell/process_integrity.cpp
     shell/shell_icon.cpp
     shell/task_launch.cpp
     shell/task_model.cpp
@@ -79,13 +83,18 @@ add_library(atrium_core_lib STATIC
     shell/quick_links.cpp
     shell/quick_toggles.cpp
     shell/games.cpp
+    shell/launchpad_categories.cpp
     shell/launchpad_order.cpp
     shell/displays.cpp
+    shell/desktop_agent_client.cpp
+    shell/desktop_agent_host.cpp
+    shell/desktop_agent_ipc.cpp
     shell/tray_host.cpp
     shell/tray_model.cpp
     shell/tray_actions.cpp
     shell/tray_match.cpp
     shell/shell_verbs.cpp
+    shell/shell_launch.cpp
     shell/jump_list.cpp
     shell/folder_stacks.cpp
     shell/wechat_source.cpp
@@ -120,6 +129,7 @@ add_library(atrium_core_lib STATIC
     ui/ime_bubble.cpp
     ui/ime_bubble_model.cpp
     ui/launchpad.cpp
+    ui/launchpad_categories_ui.cpp
     ui/launchpad_input.cpp
     ui/launchpad_drag.cpp
     ui/now_playing_card.cpp
@@ -153,6 +163,7 @@ add_library(atrium_core_lib STATIC
     render/window_capture.cpp
     render/desktop_backdrop.cpp
     render/desktop_wallpaper.cpp
+    render/genie_renderer.cpp
     render/glass_renderer.cpp
     render/glass_panel.cpp
     render/panel_glass_host.cpp
