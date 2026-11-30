@@ -178,6 +178,8 @@ private:
         bool isRestore = false;
         bool restoreTransitions = false;
         bool holdPrimed = false;
+        bool presentLogged = false;
+        bool iconicLogged = false;
         double phaseStartMs = 0.0;
         double flightMs = kGenieFlightMs;
         double dissolveMs = kGenieDissolveMs;
@@ -240,6 +242,7 @@ private:
     double dissolveMs_ = kGenieDissolveMs;
     double eventMs_ = 0; // when the last minimize came, for the log
     ULONGLONG tuningStamp_ = 0; // last genie-tuning.txt write time applied
+    bool buttonHold_ = true;    // whether a minimize from the window button keeps DWM transitions off
 };
 
 } // namespace atrium

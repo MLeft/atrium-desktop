@@ -389,13 +389,15 @@ void GenieMinimize::ReloadTuning()
     const double dissolveMs = TuningValue(text, "dissolveMs", dissolveMs_);
     const double holdMs = TuningValue(text, "restoreHoldMs", stateMachine_.Config().restoreMinHoldMs);
     const double maxHoldMs = TuningValue(text, "restoreMaxHoldMs", stateMachine_.Config().restoreMaxHoldMs);
+    const double buttonHold = TuningValue(text, "buttonHold", buttonHold_ ? 1.0 : 0.0);
+    buttonHold_ = buttonHold >= 0.5;
     SetTiming(flightMs, dissolveMs);
     GenieFlightConfig config = stateMachine_.Config();
     config.restoreMinHoldMs = std::max(0.0, holdMs);
     config.restoreMaxHoldMs = std::max(config.restoreMinHoldMs, maxHoldMs);
     stateMachine_.SetConfig(config);
-    Log(L"genie: tuning flight %d ms, dissolve %d ms, restore hold %d/%d ms", int(flightMs), int(dissolveMs), int(config.restoreMinHoldMs),
-        int(config.restoreMaxHoldMs));
+    Log(L"genie: tuning flight %d ms, dissolve %d ms, restore hold %d/%d ms, button hold %d", int(flightMs), int(dissolveMs),
+        int(config.restoreMinHoldMs), int(config.restoreMaxHoldMs), buttonHold_ ? 1 : 0);
 }
 
 // The window in front: its picture kept fresh, and its own minimize animation off once there is one.
@@ -484,8 +486,9 @@ void GenieMinimize::Minimizing(HWND eventWindow)
         return;
     }
     // Held as the button is pressed too, for a window the watch had not got to yet: the flight and
-    // the window's own transition must not play together.
-    Hold(window);
+    // the window's own transition must not play together (tunable, see genie-tuning.txt).
+    if (buttonHold_)
+        Hold(window);
     // Its own animations stay off while the pour runs: Windows plays the minimize transition the
     // moment the button is pressed, and with it back on the window shrinks under the flight, which
     // reads as a flash before the pour starts. The flight releases them once it has landed.
@@ -575,7 +578,8 @@ void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hi
     BOOL transitionsOff = FALSE;
     QueryTransitionsDisabled(window, transitionsOff);
     Log(L"genie: its transitions %s", transitionsOff ? L"off" : L"on");
-    hwFlights_.push_back(HardwareFlight{id, hit.pictureId, hit.picture, hit.frame, to, window, isRestore, false, false, nowMs, flightMs_, dissolveMs_});
+    hwFlights_.push_back(
+        HardwareFlight{id, hit.pictureId, hit.picture, hit.frame, to, window, isRestore, false, false, false, false, nowMs, flightMs_, dissolveMs_});
     PublishHardwareFlights();
 }
 
@@ -654,6 +658,10 @@ void GenieMinimize::TickHardwareFlights(double nowMs)
     const std::vector<GenieFlightFrame> after = stateMachine_.ActiveFrames();
     bool needRepublish = false;
     for (HardwareFlight& hf : hwFlights_) {
+        if (!hf.iconicLogged && hf.window && IsWindow(hf.window) && IsIconic(hf.window)) {
+            hf.iconicLogged = true;
+            Log(L"genie: window went down %d ms after the minimize event", int(nowMs - eventMs_));
+        }
         const auto prevIt = std::ranges::find_if(before, [&](const GenieFlightFrame& fr) { return fr.id == hf.id; });
         const auto nextIt = std::ranges::find_if(after, [&](const GenieFlightFrame& fr) { return fr.id == hf.id; });
         if (nextIt == after.end()) {
@@ -685,7 +693,7 @@ void GenieMinimize::TickHardwareFlights(double nowMs)
             // A restored window is in front again: keep its own transitions off, as the watch does
             // for the window in front. Releasing them here left a gap where a minimize pressed right
             // after the restore played Windows' animation under the flight.
-            if (it->isRestore)
+            if (it->isRestore && buttonHold_)
                 Hold(it->window);
         }
         it = hwFlights_.erase(it);
@@ -703,6 +711,10 @@ void GenieMinimize::OnHardwareFramePresented(uint64_t flightId, uint64_t epoch, 
         return;
     double nowMs = ClockMs();
     if (auto it = std::ranges::find_if(hwFlights_, [flightId](const HardwareFlight& hf) { return hf.id == flightId; }); it != hwFlights_.end()) {
+        if (!it->isRestore && !it->presentLogged) {
+            it->presentLogged = true;
+            Log(L"genie: first frame %d ms after the minimize event", int(nowMs - eventMs_));
+        }
         stateMachine_.NotifyCoverPresented(flightId, nowMs);
         if (pourFinished)
             nowMs = std::max(nowMs, it->phaseStartMs + it->flightMs);
