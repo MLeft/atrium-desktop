@@ -23,7 +23,10 @@ constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E, WM_GENIE_RESTORE = WM_APP + 0x5
 constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
 constexpr UINT kWatchMs = 300, kStateMs = 16, kIdleMs = 4000, kFreshMs = 180;
 constexpr ULONGLONG kDrawnMs = 700, kNearMs = 1500, kFarMs = 20000;
-constexpr int kLargeMax = 1600, kRows = 64;
+// The large picture the flight draws. A window is shown at its own size when the pour lands, so a
+// 4K window must not be downsampled here: 1600 px was stretched 2.4x and read as a blurry pane for
+// the whole flight.
+constexpr int kLargeMax = 3840, kRows = 64;
 constexpr double kHoldMs = 90;
 constexpr wchar_t kOverlayClass[] = L"AtriumGenieOverlay";
 
