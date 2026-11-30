@@ -60,6 +60,32 @@
 
 ---
 
+## 2026-11-30 · genie 问题收敛，向上游建 issue 交流（#263）
+
+**Issue**：wynter-yaxley/atrium-desktop#263
+
+### 比上游原版做得好的（本地 master，未提 PR）
+
+1. restore 结束闪屏：新增 `kGenieRestoreMinHoldMs = 280` / `kGenieRestoreMaxHoldMs = 320`，内容观察到位后快照先保持再淡出。
+2. 4K 窗口整段模糊：`kLargeMax` 1600 → 3840（原版 3840x2160 被降到 1600x900 再放大 2.4x）。
+3. 窗口按钮最小化完全不接管：去掉 `window == held_` 早退、事件 HWND 用 `GA_ROOTOWNER` 解析、`Watch` 只在窗口销毁时删快照（128MB 预算），抓图间隔 300/800/4000 ms。
+4. overlay 预就位：`Arm()` 每 150 ms 跟随前台窗口，`Publish` 跳过相同的 `SetWindowPos`。
+5. `Hold()` 改为看 transition lease（修掉 restore 释放 lease 而 `held_` 仍留着、后续 Hold 全部提前返回的 bug）。
+6. `kGenieCoverTimeoutMs` 50 → 500：Hold 真正生效后窗口瞬间消失，任务栏路径必须等首帧。
+7. 本机调参工具 `genie-tuning.txt`（flight/dissolve/restore hold/buttonHold），不入上游。
+
+### 仍未解决
+
+- 窗口按钮最小化仍偶发闪：`first frame` 与 `window went down` 常在 0–3 ms 内先后（均 20–39 ms），预提交（`Armed` α=0）只降低概率，不确定。
+- `SendMessageTimeoutW(SC_RESTORE)` 同步阻塞主循环，restore 阶段有 62–95 ms 帧间隙。
+- 预提交曾引入“完全无动画”回归（`HasActiveHardwareMinimize` 把 `Armed` 算作活动动画），已修。
+
+### 交流
+
+- 已向上游提交 issue #263：三个可复现问题、本地六项修复、两项提问（是否接受 PR、跨进程有无更稳的时序手段）。等作者回复后再决定 PR 拆分。
+
+---
+
 ## 2026-11-30 · genie 恢复首帧模糊：延长快照保持
 
 **提交**：`f7c01ee`
