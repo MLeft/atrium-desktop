@@ -11,6 +11,39 @@
 
 ---
 
+## 2026-11-30 · genie 恢复闪屏修复 + release 运行副本与构建解耦
+
+**提交**：`2cd5808`（genie 修复）、`77a25a5`（`.gitignore` 加 `release/`）
+
+### 做了什么
+
+- 定位放大（restore）结束闪屏：pour 落地时就 Raise 窗口，但窗口自己的首帧还没进合成；旧实现对
+  `IsWindowVisible && !IsIconic && !IsWindowCloaked` 立即判真（状态位 ≠ 已绘制），约 16 ms 后就开始
+  160 ms 淡出，淡出撞上 62–95 ms 的帧间隙或窗口重绘，就露白/切旧图 → 一次闪。
+- 修复：新增 `kGenieRestoreMinHoldMs = 110`，内容观察到后仍保持快照至少 110 ms 再淡出；dissolve 时长仍跟随 genieSpeed。
+- 单测同步：`native/tests/genie_mesh.cpp` 三组 restore 断言改为新语义，`genie_mesh_tests.exe` 全部通过。
+- 新增 `release\Atrium` 运行副本：`dist` 只是构建输出（每次 build 被清空），`.qoder/scripts/promote-release.ps1`
+  负责停 release/dist 下的 `Atrium`/`Atrium.Settings` → `robocopy /MIR` → 重启。开发编译期间旧版本继续可用。
+- skill `atrium-local-build-install` 同步为「构建到 dist → promote 到 release」。
+
+### 远端变化
+
+- `upstream/main` 仍是 `e7d4066`，behind 0；genie 没有新的上游实现变化（最近仍是 `29398e6`/`e790c7e`）。
+
+### 经验教训
+
+1. 「内容就绪」不能用窗口状态位判定：`IsWindowVisible`/`!IsIconic` 在 `ShowWindow` 后同步为真，不代表 DWM 里已经有内容。
+2. `SendMessageTimeoutW(WM_SYSCOMMAND, SC_RESTORE)` 是同步调用，会卡住 genie 主循环（日志最长 gap 95 ms），是 dissolve 掉帧的来源之一。
+3. 构建输出（`dist`）与运行副本（`release`）必须分开；否则每次 build 清空目录直接打断本机使用。
+4. `Atrium.Settings` 是独立进程，停 `Atrium` 不会停它；从 dist 启动过的设置窗口会锁住 `dist/Atrium`。
+
+### 待办
+
+- [ ] 真机复测放大闪屏是否消失（待用户确认）。
+- [ ] 若仍闪，把 `SC_RESTORE` 改成不阻塞的 `ShowWindowAsync` 再验证（恢复兼容性需单独测）。
+
+---
+
 ## 2026-11-30 · 分支策略收敛为单分支（feature 合入 master）
 
 **合并提交**：`17cf3cb`（`git merge feature/settings-backup-search`，无冲突）
