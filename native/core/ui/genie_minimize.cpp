@@ -22,7 +22,7 @@ namespace {
 constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E, WM_GENIE_RESTORE = WM_APP + 0x5F;
 constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
 constexpr UINT kWatchMs = 300, kStateMs = 16, kIdleMs = 4000, kFreshMs = 180;
-constexpr ULONGLONG kDrawnMs = 700, kNearMs = 1500, kFarMs = 20000;
+constexpr ULONGLONG kDrawnMs = 300, kNearMs = 800, kFarMs = 4000;
 // The large picture the flight draws. A window is shown at its own size when the pour lands, so a
 // 4K window must not be downsampled here: 1600 px was stretched 2.4x and read as a blurry pane for
 // the whole flight.
@@ -103,6 +103,8 @@ GenieMinimize::GenieMinimize(HINSTANCE instance, std::function<std::optional<REC
       skip_(std::move(skip))
 {
     surface_.SetGlassless(true);
+    // A 4K window's picture is ~33 MB: keep a handful of the windows in use, not just the last one.
+    pictureCache_.SetMaxBytes(128ULL * 1024ULL * 1024ULL);
     surface_.SetRegionNone(); // over everything and out of the way until something pours
     surface_.paint = [this](Canvas& c) { Paint(c); };
     surface_.message = [this](UINT m, WPARAM w, LPARAM, LRESULT&) {
@@ -118,7 +120,7 @@ GenieMinimize::GenieMinimize(HINSTANCE instance, std::function<std::optional<REC
             RunRestores();
         } else if (m == WM_GENIE_PICTURE) {
             for (WindowSnapshots::Result& r : snapshots_.Take()) {
-                if (!r.large.ok || !pictureMeta_.contains(r.window) || r.key.pid == 0)
+                if (!r.large.ok || r.key.pid == 0)
                     continue;
                 WindowSnapshotKey key{};
                 if (!QueryWindowSnapshotKey(r.window, ++nextPictureGen_, key) || !SnapshotMatchesLiveIdentity(r.key, key))
@@ -403,13 +405,12 @@ void GenieMinimize::Watch()
         front_ = root;
         frontSince_ = now;
     }
-    const auto inFlight = [&](HWND h) {
-        return std::ranges::any_of(flights_, [h](const Flight& f) { return f.window == h; }) ||
-               std::ranges::any_of(hwFlights_, [h](const HardwareFlight& f) { return f.window == h; });
-    };
     std::erase_if(pictureMeta_, [&](const auto& kv) {
         const HWND h = kv.first;
-        if ((h != root && !IsWindow(h)) || (h != root && h != pending_ && !IsIconic(h) && !inFlight(h))) {
+        // Only windows that are gone lose their picture: a window that just lost the foreground is
+        // still a minimize away, and dropping its picture here is why the effect often went missing
+        // after switching between two apps. The cache's byte budget evicts the rest.
+        if (!IsWindow(h)) {
             pictureCache_.Erase(h);
             return true;
         }
