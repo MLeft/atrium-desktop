@@ -24,6 +24,10 @@ inline constexpr double kGenieFlightMs = 560.0;
 inline constexpr double kGenieCoverTimeoutMs = 50.0;
 inline constexpr double kGenieRestoreMaxHoldMs = 180.0;
 inline constexpr double kGenieDissolveMs = 160.0;
+// A restored window is shown the moment the pour lands, but its own first frames are not in the
+// composition yet: the picture holds for this long before it starts to dissolve, so the window has
+// drawn over the old one instead of flashing a blank or stale frame under the fading picture.
+inline constexpr double kGenieRestoreMinHoldMs = 110.0;
 
 struct GenieTiming {
     double flightMs = kGenieFlightMs;
@@ -306,6 +310,7 @@ struct GenieFlightConfig {
     double flightMs = kGenieFlightMs;
     double coverTimeoutMs = kGenieCoverTimeoutMs;
     double restoreMaxHoldMs = kGenieRestoreMaxHoldMs;
+    double restoreMinHoldMs = kGenieRestoreMinHoldMs;
     double dissolveMs = kGenieDissolveMs;
 };
 
@@ -516,11 +521,14 @@ private:
         }
         if (e.phase == GenieFlightPhase::RestoreHolding) {
             const double restoreMaxHoldMs = std::max(0.0, config_.restoreMaxHoldMs);
+            const double restoreMinHoldMs = std::max(0.0, config_.restoreMinHoldMs);
             e.meshT = 0.0f;
             e.opacity = 1.0f;
             if (!e.restoreObserved && (nowMs - e.restoreHoldStartMs) < restoreMaxHoldMs)
                 return;
-            e.dissolveStartMs = e.restoreObserved ? std::max(e.restoreHoldStartMs, e.restoreObservedAtMs) : (e.restoreHoldStartMs + restoreMaxHoldMs);
+            if ((nowMs - e.restoreHoldStartMs) < restoreMinHoldMs)
+                return;
+            e.dissolveStartMs = nowMs;
             e.phase = GenieFlightPhase::Dissolving;
         }
         if (e.phase == GenieFlightPhase::Dissolving) {

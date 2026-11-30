@@ -325,9 +325,12 @@ void TestGenieFlightStateMachine()
         Require(!sm.ActiveFrames().empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding, "enters RestoreHolding");
 
         sm.NotifyRestoreContentObserved(id, atrium::kGenieFlightMs + 20.0);
-        Require(sm.Tick(atrium::kGenieFlightMs + 20.0).empty(), "transitions to Dissolving on content observed");
-        Require(!sm.ActiveFrames().empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving, "in Dissolving phase");
-        Require(sm.Tick(atrium::kGenieFlightMs + 20.0 + atrium::kGenieDissolveMs).empty() && sm.Empty(), "completes after dissolveMs");
+        Require(sm.Tick(atrium::kGenieFlightMs + 20.0).empty(), "content observed but the minimum hold keeps the picture");
+        Require(!sm.ActiveFrames().empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding, "holding past the observation");
+        sm.Tick(atrium::kGenieFlightMs + atrium::kGenieRestoreMinHoldMs + 10.0);
+        Require(!sm.ActiveFrames().empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving, "in Dissolving phase after the minimum hold");
+        Require(sm.Tick(atrium::kGenieFlightMs + atrium::kGenieRestoreMinHoldMs + 10.0 + atrium::kGenieDissolveMs).empty() && sm.Empty(),
+                "completes after the restore dissolve");
     }
 
     // 4. Bounded restore max-hold fallback when content-ready is never observed.
@@ -626,10 +629,13 @@ void TestGenieSpeedPresets()
         fn();
     Require(resCalls == 1, "custom slow restore callback runs once");
     sm.NotifyRestoreContentObserved(restoreId, 780.0);
-    Require(sm.Tick(780.0).empty() && !sm.Empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving,
-            "restore enters Dissolving on content observed");
-    Require(sm.Tick(780.0 + 199.0).empty() && !sm.Empty(), "custom slow dissolve must stay active before dissolveMs");
-    Require(sm.Tick(780.0 + 200.0).empty() && sm.Empty(), "custom slow dissolve completes at dissolveMs");
+    Require(sm.Tick(780.0).empty() && !sm.Empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding,
+            "content observed but the minimum hold keeps the picture");
+    Require(sm.Tick(760.0 + atrium::kGenieRestoreMinHoldMs).empty() && !sm.Empty() &&
+                sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving,
+            "restore enters Dissolving after the minimum hold");
+    Require(sm.Tick(760.0 + atrium::kGenieRestoreMinHoldMs + 199.0).empty() && !sm.Empty(), "custom slow dissolve must stay active before dissolveMs");
+    Require(sm.Tick(760.0 + atrium::kGenieRestoreMinHoldMs + 200.0).empty() && sm.Empty(), "custom slow dissolve completes at dissolveMs");
 
     // Changing config mid-flight must snapshot per-flight timing so active animations stay monotonic.
     cfg.flightMs = slow.flightMs;
