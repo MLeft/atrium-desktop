@@ -455,16 +455,20 @@ void GenieMinimize::Minimizing(HWND window)
     eventMs_ = ClockMs();
     const std::optional<CachedPictureHit> hit = LookupCachedPicture(window);
     const std::optional<RECT> to = target_ ? target_(window) : std::nullopt;
-    Release(window);
     front_ = nullptr;
     if (!hit || !to) {
+        Release(window);
         Log(L"genie: %p went down without it (picture %d, icon %d)", window, hit.has_value(), to.has_value());
         return;
     }
+    // Its own animations stay off while the pour runs: Windows plays the minimize transition the
+    // moment the button is pressed, and with it back on the window shrinks under the flight, which
+    // reads as a flash before the pour starts. The flight releases them once it has landed.
     if (hardwareHost_) {
         LaunchHardwareFlight(window, *hit, *to, nullptr, false, false);
         return;
     }
+    Release(window);
     Launch(Flight{hit->picture, {}, hit->frame, *to, 0, window});
 }
 
