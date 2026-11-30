@@ -343,8 +343,21 @@ RECT GenieMinimize::HardwareFlightBounds() const { return CollectFlightBounds(hw
 
 void GenieMinimize::Arm(const RECT& frame)
 {
-    if (hardwareHost_)
+    if (hardwareHost_) {
+        // The layer takes its place and shows before the button is pressed: a minimize then only
+        // has to submit the flight, instead of showing a window that is already gone underneath.
+        EnsureOverlayWindow();
+        if (hwOverlay_) {
+            const RECT bounds = CollectFlightBounds(hwFlights_, frame);
+            RECT now{};
+            if (IsRectEmpty(&bounds) || (GetWindowRect(hwOverlay_, &now) && EqualRect(&now, &bounds) && IsWindowVisible(hwOverlay_)))
+                return;
+            HWND zAnchor = hardwareHost_->OverlayAnchorHwnd();
+            SetWindowPos(hwOverlay_, (zAnchor && IsWindowVisible(zAnchor)) ? zAnchor : HWND_TOPMOST, bounds.left, bounds.top, bounds.right - bounds.left,
+                         bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
         return;
+    }
     const RECT bounds = FlightBounds(frame);
     if (!surface_.Visible()) {
         surface_.Show(bounds, false, POINT{bounds.left, bounds.top}, false);
@@ -431,7 +444,7 @@ void GenieMinimize::Watch()
     const float s = float(GetDpiForWindow(root)) / 96.f;
     const RECT& r = meta.frame;
     const bool atButtons = PtInRect(&r, pt) && pt.y < r.top + LONG(56 * s) && pt.x > r.right - LONG(200 * s);
-    if (atButtons && held_ == root)
+    if (atButtons)
         Arm(r);
     if (now - frontSince_ < kDrawnMs || now - meta.taken < (atButtons ? kNearMs : kFarMs))
         return;
@@ -577,9 +590,12 @@ void GenieMinimize::PublishHardwareFlights()
         return;
     }
     if (hwOverlay_) {
-        HWND zAnchor = hardwareHost_->OverlayAnchorHwnd();
-        SetWindowPos(hwOverlay_, (zAnchor && IsWindowVisible(zAnchor)) ? zAnchor : HWND_TOPMOST, bounds.left, bounds.top, bounds.right - bounds.left,
-                     bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        RECT now{};
+        if (!GetWindowRect(hwOverlay_, &now) || !EqualRect(&now, &bounds) || !IsWindowVisible(hwOverlay_)) {
+            HWND zAnchor = hardwareHost_->OverlayAnchorHwnd();
+            SetWindowPos(hwOverlay_, (zAnchor && IsWindowVisible(zAnchor)) ? zAnchor : HWND_TOPMOST, bounds.left, bounds.top, bounds.right - bounds.left,
+                         bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
     }
 
     const std::vector<GenieFlightFrame> frames = stateMachine_.ActiveFrames();
