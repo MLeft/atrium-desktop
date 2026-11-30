@@ -11,9 +11,42 @@
 
 ---
 
+## 2026-11-30 · 分支策略收敛为单分支（feature 合入 master）
+
+**合并提交**：`17cf3cb`（`git merge feature/settings-backup-search`，无冲突）
+
+### 做了什么
+
+- 把设置中心备份/搜索线（含上游 #249/#250 合并、genie 多采样优化）整体并入 `master`，38 个文件变化。
+- 6 个未提交评审修复经 `stash` → 切换 `master` → `merge` → `stash pop` 完整保留，仍在工作区未提交。
+- 采用「单分支」策略：`master` 是唯一开发分支，功能开发、上游合并、构建、个人方案全在这里，不再为单个需求开分支。
+- 同步更新 `.qoder/rules/branch-strategy.md` 与长期记忆。
+
+### 当前分支格局
+
+| 分支 | 角色 |
+|---|---|
+| `master` | 唯一开发分支（本地全部工作） |
+| `main` | 上游镜像，跟踪 `upstream/main`，只快进 |
+| `feature/settings-backup-search`、`perf/genie-multisample-squeeze` | 已合入 master 的历史分支，可随时本地删除 |
+| `origin/*` | 个人 fork 上的同名分支，仅备份或提 PR 时使用 |
+
+### 经验教训
+
+1. 合并前仍有未提交改动时：`stash push` → 切到目标分支 → `merge` → `stash pop`；本次无冲突重放。
+2. `master` 与 feature 已分叉（master 多了 DEVLOG 提交）时，合并产生 merge commit，不会丢失 `DEVLOG.md`。
+3. 单分支模式下「每次开发前同步上游」仍是硬规则，否则构建使用的是过期代码。
+
+### 待办
+
+- [ ] 6 个评审修复尚未提交（备份文件识别、搜索跳转与侧栏收集、状态卡主题/超时、关闭清理、材质测试）。
+- [ ] 可选：本地删除已合入的 `feature/settings-backup-search`、`perf/genie-multisample-squeeze`。
+
+---
+
 ## 2026-11-30 · 合并 upstream/main（#249/#250）并搭建分支与构建流程
 
-**分支**：`feature/settings-backup-search`（设置中心备份/搜索线），合并提交 `2b9c0da`
+**分支**：`feature/settings-backup-search`（设置中心备份/搜索线），合并提交 `2b9c0da`；已于同日合入 `master`（`17cf3cb`）
 **上游区间**：`f176c3a..e7d4066`（49 个提交）
 
 ### 做了什么
@@ -58,8 +91,8 @@
 7. 本机「安装」= 覆盖 `dist\Atrium`（注册表卸载项指向该目录）；构建前必须停掉 `Atrium` 进程，否则报 `dist/Atrium is in use`。
 8. 构建未加 `-Tests` 时，`SettingsChecks` 末尾会因缺少 `display_settings_tests.exe` 抛异常，但核心断言已通过。
 
-### 待办
+### 待办（2026-11-30 更新）
 
+- [x] 分支去向：已并入 `master`（`17cf3cb`），原「决定该分支去向」条目归档。
+- [x] `DEVLOG.md` 不再需要 cherry-pick 到其它分支（已收敛为单分支）。
 - [ ] `feature/settings-backup-search` 的 6 个未提交评审修复（备份文件识别、搜索跳转与侧栏收集、状态卡主题/超时、关闭清理、材质测试）待提交与回归。
-- [ ] 决定该分支去向：作者确认后整理为 PR，或先并入 `master` 本地使用。
-- [ ] 可选：把 `DEVLOG.md` cherry-pick 到活跃的 `feature/*` 分支，保证各分支都有记录。
