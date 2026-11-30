@@ -11,6 +11,17 @@
 
 ---
 
+## 2026-11-30 · 窗口按钮最小化「先闪一下」：系统动画叠在 genie 下面
+
+**提交**：`4e8086b`
+
+- 现象：点窗口自带的 minimize 按钮，会先闪一下才开始缩小；任务栏点图标不闪。
+- 根因：两条路径不同。任务栏走 `Minimize()`：先 Hold（禁用窗口 DWM 过渡）→ Arm → 抓图 → `waitForCover=true`，overlay 画好后才让窗口消失。窗口按钮走 `EVENT_SYSTEM_MINIMIZESTART` 的 `Minimizing()`，原代码在启动 flight 前先 `Release(window)`（恢复过渡），Windows 于是自己把窗口缩下去，与 genie 叠加 → 一闪。
+- 修复：硬件路径不再提前 `Release`，保持过渡禁用，由 flight 落地时统一释放（与任务栏路径一致）；无图/无图标时才释放并退回系统动画；软件回退路径仍先释放。
+- 待办：用户确认窗口按钮路径是否不再闪；若仍有 1 帧空白，下一步在 MINIMIZESTART 前预提交一帧 overlay。
+
+---
+
 ## 2026-11-30 · genie「糊一下」的真正根因：快照被限制在 1600 px
 
 **提交**：`a712137`
