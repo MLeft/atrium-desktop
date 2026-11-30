@@ -187,6 +187,7 @@ private:
     void EnsureOverlayWindow();
     void DestroyOverlayWindow();
     void Watch();                                              // kWatchTimer: the window in front, its picture, its animations
+    void ReloadTuning();                                       // genie-tuning.txt edited while Atrium runs
     void Release(HWND window, bool restoreTransitions = true); // its own animations back (unless another owner took it)
     void Hold(HWND window);                                    // its own animations off
     void AcquireTransitions(HWND window);
@@ -238,6 +239,7 @@ private:
     double flightMs_ = kGenieFlightMs;
     double dissolveMs_ = kGenieDissolveMs;
     double eventMs_ = 0; // when the last minimize came, for the log
+    ULONGLONG tuningStamp_ = 0; // last genie-tuning.txt write time applied
 };
 
 } // namespace atrium

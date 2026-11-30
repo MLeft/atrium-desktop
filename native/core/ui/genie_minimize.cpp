@@ -2,6 +2,7 @@
 
 #include "clock.h"
 #include "log.h"
+#include "settings.h"
 #include "shell/games.h"
 #include "ui/genie_minimize_helpers.h"
 
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 
 namespace atrium {
@@ -26,6 +28,29 @@ constexpr double kHoldMs = 90;
 constexpr wchar_t kOverlayClass[] = L"AtriumGenieOverlay";
 
 GenieMinimize* g_genie = nullptr; // the one effect, for its hook
+
+// The live tuning file: `flightMs=560` style lines, read again whenever it is saved, so the timings
+// can be tried without a rebuild. A missing or unreadable file leaves the compiled timings alone.
+bool ReadTuningText(const std::wstring& path, std::string& text)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    text.clear();
+    char buffer[2048];
+    DWORD read = 0;
+    while (ReadFile(file, buffer, sizeof(buffer), &read, nullptr) && read > 0)
+        text.append(buffer, read);
+    CloseHandle(file);
+    return true;
+}
+
+double TuningValue(const std::string& text, const char* key, double fallback)
+{
+    const std::string needle = std::string(key) + "=";
+    const size_t at = text.find(needle);
+    return at == std::string::npos ? fallback : std::strtod(text.c_str() + at + needle.size(), nullptr);
+}
 
 void CALLBACK OnMinimizeStart(HWINEVENTHOOK, DWORD, HWND h, LONG object, LONG, DWORD, DWORD)
 {
@@ -326,9 +351,39 @@ void GenieMinimize::Arm(const RECT& frame)
     SetTimer(surface_.Hwnd(), kIdleTimer, kIdleMs, nullptr);
 }
 
+// genie-tuning.txt in the data directory, applied on the next watch tick: flightMs, dissolveMs,
+// restoreHoldMs (the least time the picture stays after the pour) and restoreMaxHoldMs (the cap when
+// the window never reports itself back). A tuning aid for this machine; the defaults stay compiled in.
+void GenieMinimize::ReloadTuning()
+{
+    const std::wstring path = DataDirectory() + L"\\genie-tuning.txt";
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes))
+        return;
+    const ULONGLONG stamp = (ULONGLONG(attributes.ftLastWriteTime.dwHighDateTime) << 32) | attributes.ftLastWriteTime.dwLowDateTime;
+    if (stamp == tuningStamp_)
+        return;
+    std::string text;
+    if (!ReadTuningText(path, text))
+        return;
+    tuningStamp_ = stamp;
+    const double flightMs = TuningValue(text, "flightMs", flightMs_);
+    const double dissolveMs = TuningValue(text, "dissolveMs", dissolveMs_);
+    const double holdMs = TuningValue(text, "restoreHoldMs", stateMachine_.Config().restoreMinHoldMs);
+    const double maxHoldMs = TuningValue(text, "restoreMaxHoldMs", stateMachine_.Config().restoreMaxHoldMs);
+    SetTiming(flightMs, dissolveMs);
+    GenieFlightConfig config = stateMachine_.Config();
+    config.restoreMinHoldMs = std::max(0.0, holdMs);
+    config.restoreMaxHoldMs = std::max(config.restoreMinHoldMs, maxHoldMs);
+    stateMachine_.SetConfig(config);
+    Log(L"genie: tuning flight %d ms, dissolve %d ms, restore hold %d/%d ms", int(flightMs), int(dissolveMs), int(config.restoreMinHoldMs),
+        int(config.restoreMaxHoldMs));
+}
+
 // The window in front: its picture kept fresh, and its own minimize animation off once there is one.
 void GenieMinimize::Watch()
 {
+    ReloadTuning();
     if (pending_)
         return;
     HWND fg = GetForegroundWindow();
