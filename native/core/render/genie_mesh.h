@@ -305,7 +305,7 @@ inline RECT ComputeTightFlightBounds(std::span<const RECT> rects, const RECT& cl
     return RECT{static_cast<LONG>(left), static_cast<LONG>(top), static_cast<LONG>(right), static_cast<LONG>(bottom)};
 }
 
-enum class GenieFlightPhase { CoverWait, Flying, PouringOut, RestoreHolding, Dissolving, Completed };
+enum class GenieFlightPhase { CoverWait, Flying, PouringOut, RestoreHolding, Dissolving, Completed, Armed };
 
 struct GenieFlightConfig {
     double flightMs = kGenieFlightMs;
@@ -357,6 +357,48 @@ public:
         }
         entries_.push_back(std::move(e));
         return entries_.back().id;
+    }
+
+    // A flight that is drawn but invisible: the picture is on the GPU and the layer is in place, so a
+    // minimize only turns it on instead of paying for the upload after the window is gone.
+    uint64_t BeginArmed(HWND window, double nowMs)
+    {
+        FlightEntry e;
+        e.id = ++nextId_;
+        e.window = window;
+        e.isRestore = false;
+        e.phase = GenieFlightPhase::Armed;
+        e.flightStartMs = nowMs;
+        e.meshT = 0.0f;
+        e.opacity = 0.0f;
+        entries_.push_back(std::move(e));
+        return entries_.back().id;
+    }
+
+    uint64_t FindArmed(HWND window) const
+    {
+        for (const FlightEntry& e : entries_)
+            if (e.window == window && e.phase == GenieFlightPhase::Armed)
+                return e.id;
+        return 0;
+    }
+
+    bool ActivateArmed(uint64_t id, double nowMs)
+    {
+        for (FlightEntry& e : entries_)
+            if (e.id == id && e.phase == GenieFlightPhase::Armed) {
+                e.phase = GenieFlightPhase::Flying;
+                e.flightStartMs = nowMs;
+                e.meshT = 0.0f;
+                e.opacity = 1.0f;
+                return true;
+            }
+        return false;
+    }
+
+    void CancelArmed(uint64_t id)
+    {
+        std::erase_if(entries_, [id](const FlightEntry& e) { return e.id == id && e.phase == GenieFlightPhase::Armed; });
     }
 
     uint64_t BeginRestore(HWND window, double nowMs, std::function<void()> onRestore)
@@ -544,6 +586,8 @@ private:
 
     void AdvanceFlightEntry(FlightEntry& e, double nowMs, std::vector<std::function<void()>>& due) const
     {
+        if (e.phase == GenieFlightPhase::Armed)
+            return;
         if (e.isRestore)
             AdvanceRestoreEntry(e, nowMs, due);
         else

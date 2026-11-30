@@ -199,6 +199,7 @@ private:
     RECT FlightBounds(const RECT& fallback) const;
     RECT HardwareFlightBounds() const;
     void Arm(const RECT& frame); // the layer on the flights' monitor(s), empty, for a while
+    void Prime(HWND window);    // its flight drawn transparent, so a minimize only turns it on
     void Shutdown();
     void Launch(Flight f);
     void LaunchHardwareFlight(HWND window, const CachedPictureHit& hit, const RECT& to, std::function<void()> cb, bool isRestore, bool waitForCover);
@@ -243,6 +244,7 @@ private:
     double eventMs_ = 0; // when the last minimize came, for the log
     ULONGLONG tuningStamp_ = 0; // last genie-tuning.txt write time applied
     bool buttonHold_ = true;    // whether a minimize from the window button keeps DWM transitions off
+    uint64_t sceneSeq_ = 0;     // makes every published scene a new frame for the renderer
 };
 
 } // namespace atrium
