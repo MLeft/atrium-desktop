@@ -19,6 +19,8 @@ internal sealed partial class BarSettings
             ["dispersion"] = Dispersion,
             ["highlight"] = Highlight,
             ["shadow"] = Shadow,
+            ["edgeSoftness"] = EdgeSoftness,
+            ["edgeLightBoost"] = EdgeLightBoost,
             ["tint"] = "#" + Tint.ToString("X6", CultureInfo.InvariantCulture),
             ["width"] = Width,
             ["height"] = Height,
@@ -57,6 +59,8 @@ internal sealed partial class BarSettings
             ["nowPlayingAppMode"] = NowPlayingAppMode,
             ["showFolderStacks"] = ShowFolderStacks,
             ["folderStackLayout"] = FolderStackLayout,
+            ["folderStackIcon"] = FolderStackIcon,
+            ["folderStackPinned"] = FolderStackPinned,
             ["folderStackMax"] = (double)FolderStackMax, // as the other numbers: read back as a double in memory too
             ["textColor"] = TextColor,
             ["language"] = Language,
@@ -163,6 +167,8 @@ internal sealed partial class BarSettings
         s.Dispersion = Math.Clamp(Num("dispersion", f.Dispersion), 0, 0.5);
         s.Highlight = Math.Clamp(Num("highlight", f.Highlight), 0, 1);
         s.Shadow = Math.Clamp(Num("shadow", f.Shadow), 0, 1);
+        s.EdgeSoftness = Math.Clamp(Num("edgeSoftness", f.EdgeSoftness), 0.8, 3.0);
+        s.EdgeLightBoost = Math.Clamp(Num("edgeLightBoost", f.EdgeLightBoost), 0, 1.5);
         s.Width = Math.Clamp(Num("width", f.Width), 200, 4000);
         s.Height = Math.Clamp(Num("height", f.Height), 32, 160);
         s.Margin = Math.Clamp(Num("margin", f.Margin), 0, 400);
@@ -375,6 +381,8 @@ internal sealed partial class BarSettings
         s.ShowFolderStacks = Flag("showFolderStacks", f.ShowFolderStacks);
         string stackLayout = Str("folderStackLayout", f.FolderStackLayout);
         s.FolderStackLayout = stackLayout == "column" ? "column" : "fan";
+        s.FolderStackIcon = Str("folderStackIcon", f.FolderStackIcon) == "color" ? "color" : "mono";
+        s.FolderStackPinned = Flag("folderStackPinned", f.FolderStackPinned);
         double rawMax = o?["folderStackMax"] is JsonValue mv && mv.TryGetValue(out double mx) && double.IsFinite(mx) ? mx : f.FolderStackMax;
         s.FolderStackMax = (int)Math.Round(Math.Clamp(rawMax, 4, 24), MidpointRounding.AwayFromZero);
         s.FolderStacks = ReadUniquePaths(o, "folderStacks", f.FolderStacks, trimTrailingSlashes: true, 32);

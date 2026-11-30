@@ -16,6 +16,8 @@ public sealed partial class SystemPage : UserControl
         InitializeComponent();
     }
 
+    internal Panel Sections => RootStack;
+
     internal event RoutedEventHandler? AdminActionClicked;
 
     internal void UpdateAdminCard(AdminCardState model)

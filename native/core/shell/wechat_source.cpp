@@ -285,11 +285,13 @@ std::vector<Notice> DiffWeChatRows(const std::vector<std::pair<std::wstring, WeC
     return events;
 }
 
-int SumWeChatUnread(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool blockOfficial)
+int SumWeChatUnread(const std::vector<std::pair<std::wstring, WeChatRow>>& rows)
 {
     int total = 0;
+    // Official accounts publish in bulk (a service account may hold 349 at once): that is not the
+    // user's mail, so the badge never counts them however the card switch is set.
     for (const auto& [key, r] : rows) {
-        if (!r.muted && !r.collapsed && !(blockOfficial && r.official) && r.unread > 0)
+        if (!r.muted && !r.collapsed && !r.official && r.unread > 0)
             total += r.unread;
     }
     return total;
@@ -659,7 +661,7 @@ void PollWeChatInstance(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAu
         // summary silently while still delivering real unread 0 -> 1 messages arriving right after switching away.
         const bool syncOnly = busy == WeChatBusyState::ForegroundShown;
         UpdateUnread(rows, inst.baseline && !syncOnly, !inst.pendingForegroundSync, blockOfficial, postCards, pid, inst.exe, notify, msg, inst.states);
-        inst.unread = SumWeChatUnread(rows, blockOfficial);
+        inst.unread = SumWeChatUnread(rows);
         inst.baseline = true;
         if (busy != WeChatBusyState::ForegroundShown)
             inst.pendingForegroundSync = false;

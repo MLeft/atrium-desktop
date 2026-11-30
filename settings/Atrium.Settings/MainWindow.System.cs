@@ -100,7 +100,7 @@ public sealed partial class MainWindow
         _coreChanging = true;
         RefreshAdminCard();
         CoreSwitch.IsEnabled = false;
-        Status.IsOpen = false;
+        HideStatus();
         _lifecycleCts?.Cancel();
         _lifecycleCts?.Dispose();
         _lifecycleCts = new CancellationTokenSource();
@@ -138,7 +138,7 @@ public sealed partial class MainWindow
         _coreChanging = true;
         RefreshAdminCard();
         CoreSwitch.IsEnabled = false;
-        Status.IsOpen = false;
+        HideStatus();
         string? previousId = _client.InstanceId;
         bool wasConnected = _client.Connected;
         try
@@ -301,14 +301,6 @@ public sealed partial class MainWindow
         RefreshAdminCard();
     }
 
-    private void ShowMessage(InfoBarSeverity severity, string title, string message)
-    {
-        Status.Severity = severity;
-        Status.Title = title;
-        Status.Message = message;
-        Status.IsOpen = true;
-    }
-
     // WinUI shows one dialog at a time and none on a window that is closing: then the answer is None.
     private async Task<ContentDialogResult> AskAsync(ContentDialog dialog)
     {
@@ -356,7 +348,7 @@ public sealed partial class MainWindow
         _coreChanging = true;
         CoreSwitch.IsEnabled = false;
         StatusMessage.Text = start ? Loc.T("Starting…") : Loc.T("Closing…");
-        Status.IsOpen = false;
+        HideStatus();
         try
         {
             string exe = CoreClient.CoreExe() ?? throw new FileNotFoundException(Loc.T("Atrium.exe was not found"));

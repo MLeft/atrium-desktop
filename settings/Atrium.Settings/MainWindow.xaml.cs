@@ -30,6 +30,10 @@ public sealed partial class MainWindow : Window, IDisposable
             s => s.Edge, (s, v) => s.Edge = v, true),
         new("edge", Loc.T("Dispersion"), 0, 50, 1, "%",
             s => s.Dispersion * 100, (s, v) => s.Dispersion = v / 100, true),
+        new("edge", Loc.T("Rim softness"), 80, 300, 5, "%",
+            s => s.EdgeSoftness * 100, (s, v) => s.EdgeSoftness = v / 100, true),
+        new("edge", Loc.T("Rim over light"), 0, 150, 5, "%",
+            s => s.EdgeLightBoost * 100, (s, v) => s.EdgeLightBoost = v / 100, true),
         new("light", Loc.T("Highlight"), 0, 100, 1, "%",
             s => s.Highlight * 100, (s, v) => s.Highlight = v / 100, true),
         new("light", Loc.T("Shadow"), 0, 100, 1, "%",
@@ -182,6 +186,7 @@ public sealed partial class MainWindow : Window, IDisposable
         InitUpdates();
         LoupeSwitch.IsOn = true;
         BuildRows();
+        BuildBackupSection();
         BuildTintSwatches();
         InitPins();
         InitSources();
@@ -688,7 +693,7 @@ public sealed partial class MainWindow : Window, IDisposable
             App.ReloadWindow(7, _session.Draft, _session.Saved);
             return true;
         }
-        Status.IsOpen = false;
+        HideStatus();
         UpdateButtons();
         if (result.Warning is { } warning)
             ShowMessage(InfoBarSeverity.Warning, Loc.T("Settings saved"), warning);
@@ -700,7 +705,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private async void OnRevert(object sender, RoutedEventArgs e)
     {
         if (!_session.Initialized) return;
-        _session.Revert(); Status.IsOpen = false;
+        _session.Revert(); HideStatus();
         LoadIntoControls(); UpdateButtons();
         await _client.CancelAsync();
     }
