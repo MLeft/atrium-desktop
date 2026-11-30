@@ -1,0 +1,65 @@
+# Atrium 本地开发日志（DEVLOG）
+
+个人主分支 `master` 的开发记录，用于 Agent 会话上下文被压缩或丢失后快速恢复现场。
+
+约定：
+
+- 新记录追加在文件顶部（最新在前），不覆盖历史。
+- 上游同步必须写明合并区间（`<old>..<new>`）与提交数。
+- 只记录事实与结论，不搬运大段代码；文件用仓库相对路径。
+- 每条至少覆盖：做了什么、上游新增了什么、冲突如何解决、经验教训、待办。
+
+---
+
+## 2026-11-30 · 合并 upstream/main（#249/#250）并搭建分支与构建流程
+
+**分支**：`feature/settings-backup-search`（设置中心备份/搜索线），合并提交 `2b9c0da`
+**上游区间**：`f176c3a..e7d4066`（49 个提交）
+
+### 做了什么
+
+- 拉取 `upstream/main`（wynter-yaxley/atrium-desktop）并合入 `feature/settings-backup-search`，保留本地 6 个未提交的评审修复。
+- 解决 6 处合并冲突，并补上游重构造成的三处编译适配。
+- 原生构建 156 步通过、`dotnet publish` 通过，`dist/Atrium` 刷新；`tests/SettingsChecks` 核心断言通过。
+- 重启本机 Atrium（从 `dist/Atrium` 运行），`core.log` 正常（托盘枚举、`catalog: 251 apps`）。
+- 建立分支策略：`main` 跟踪 `upstream/main`（只快进）；新建 `master` 作为个人主分支（基于 `e7d4066`）。
+- 固化本机编译安装技能 `.qoder/skills/atrium-local-build-install/SKILL.md` 与分支约定 `.qoder/rules/branch-strategy.md`（`.qoder/` 已被 `.git/info/exclude` 忽略）。
+
+### 上游新增（摘要）
+
+- #249/#250：图标管线加固、托盘 IPC/身份、启动器 SSOT、WPN 门控、堆栈与提示 UX；新增 `native/core/shell/desktop_agent_*`、`launchpad_categories*`、`native/core/ui/quad_sampling.h`、`settings/Atrium.Settings/NativeFileDialog.cs`、`StartInspector.*`。
+- #246：WPN store 监听替代 1Hz 轮询；#247：启动传工作目录；#220：UU Remote 启动器匹配；#240：倾斜堆栈标签。
+- `BarSettings` 的 JSON 读写拆到新文件 `settings/Atrium.Settings/BarSettings.Json.cs`，`BarSettings.cs` 只留属性与 `Clamp`。
+
+### 冲突与解决
+
+| 文件 | 原因 | 解决 |
+|---|---|---|
+| `locales/ru.json`、`locales/tr.json` | 双方在同一位置追加词条 | 两侧词条全保留，前段末行补逗号，`JSON.parse` 校验 |
+| `native/core/ui/canvas.cpp` | 上游把多采样判断抽到 `quad_sampling.h` | 采用上游实现（本地 4:1 压缩判断已被吸收） |
+| `settings/Atrium.Settings/BarSettings.cs` | 上游删除 ToJson/FromJson（移至 `.Json.cs`） | 删除旧块、保留 `NormalizeGenieSpeed`/`Clamp`；本地新增键手工移植到 `BarSettings.Json.cs` |
+| `settings/Atrium.Settings/MainWindow.Extras.cs` | 双方在同一字段声明行追加开关 | 合并声明：`_lpHideLabelsSwitch` + `_stPinned`/`_stIcon` |
+| `tests/SettingsChecks/SettingsChecks.csproj` | 双方各加一个 Compile 项 | 两项都保留：`PinnedApp.cs` + `NativeFileDialog.cs` |
+
+### 合并后的编译适配
+
+- `MainWindow.System.cs`：上游新代码 `Status.IsOpen = false` → 本分支自定义状态卡改用 `HideStatus()`。
+- `SystemPage.xaml.cs`：恢复 `internal Panel Sections => RootStack;`，备份页通过 `MainSystem.Sections` 挂载。
+- `BarSettings.Json.cs`：补回 `edgeSoftness`、`edgeLightBoost`、`folderStackIcon`、`folderStackPinned` 的序列化与反序列化。
+
+### 经验教训
+
+1. 合并前先 `git stash push`，合并完成后 `stash pop`；本次两次 pop 都干净重放。
+2. 冲突块含 `=======` 行时 `SearchReplace` 会解析失败，改用一次性 node 脚本按「保留双方 / 取上游」重写，处理完删除脚本。
+3. 上游拆文件时（`BarSettings.cs` → `BarSettings.Json.cs`），Git 只对「块」报冲突；本地新增字段可能整体落在被删除的一侧，必须逐个字段确认是否已移植。
+4. `App.xaml` 报 `Unknown type 'ContinuousSurface'` 或 `WMC1509 No LocalAssembly`，通常是 C# 编译失败的级联，先修第一个 `CS####` 错误。
+5. `tools/build.ps1` 会比对 `CMakeCache.txt` 的生成器，与既有 `-Ninja` 缓存不一致时删除整个构建目录并全量重编；固定用 `-Ninja`。
+6. CMake/Ninja 不在 PATH，需前置 VS BuildTools 的 `Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin` 与 `...\CMake\Ninja`；`vcvars64` 由 `build.ps1` 自动加载。
+7. 本机「安装」= 覆盖 `dist\Atrium`（注册表卸载项指向该目录）；构建前必须停掉 `Atrium` 进程，否则报 `dist/Atrium is in use`。
+8. 构建未加 `-Tests` 时，`SettingsChecks` 末尾会因缺少 `display_settings_tests.exe` 抛异常，但核心断言已通过。
+
+### 待办
+
+- [ ] `feature/settings-backup-search` 的 6 个未提交评审修复（备份文件识别、搜索跳转与侧栏收集、状态卡主题/超时、关闭清理、材质测试）待提交与回归。
+- [ ] 决定该分支去向：作者确认后整理为 PR，或先并入 `master` 本地使用。
+- [ ] 可选：把 `DEVLOG.md` cherry-pick 到活跃的 `feature/*` 分支，保证各分支都有记录。
