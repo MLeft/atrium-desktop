@@ -3,6 +3,8 @@ bin/
 obj/
 native/build/
 dist/
+# The copy Atrium runs from locally, promoted from dist/ by .qoder/scripts/promote-release.ps1
+release/
 *.user
 *.suo
 .vs/
