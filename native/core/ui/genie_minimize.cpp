@@ -572,6 +572,9 @@ void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hi
     const uint64_t id =
         isRestore ? stateMachine_.BeginRestore(window, nowMs, std::move(cb)) : stateMachine_.BeginMinimize(window, nowMs, std::move(cb), waitForCover);
     Log(L"genie: %s flight for %p, picture %dx%d", isRestore ? L"restore" : L"minimize", window, hit.picture->width, hit.picture->height);
+    BOOL transitionsOff = FALSE;
+    QueryTransitionsDisabled(window, transitionsOff);
+    Log(L"genie: its transitions %s", transitionsOff ? L"off" : L"on");
     hwFlights_.push_back(HardwareFlight{id, hit.pictureId, hit.picture, hit.frame, to, window, isRestore, false, false, nowMs, flightMs_, dissolveMs_});
     PublishHardwareFlights();
 }
@@ -679,6 +682,11 @@ void GenieMinimize::TickHardwareFlights(double nowMs)
         if (it->restoreTransitions) {
             it->restoreTransitions = false;
             ReleaseTransitions(it->window, !(skip_ && skip_(it->window)));
+            // A restored window is in front again: keep its own transitions off, as the watch does
+            // for the window in front. Releasing them here left a gap where a minimize pressed right
+            // after the restore played Windows' animation under the flight.
+            if (it->isRestore)
+                Hold(it->window);
         }
         it = hwFlights_.erase(it);
         needRepublish = true;
