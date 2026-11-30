@@ -21,7 +21,7 @@ inline constexpr float kGenieMinExtentPx = 2.0f;
 inline constexpr int kGenieDefaultPicturePadPx = 2;
 
 inline constexpr double kGenieFlightMs = 560.0;
-inline constexpr double kGenieCoverTimeoutMs = 50.0;
+inline constexpr double kGenieCoverTimeoutMs = 500.0;
 inline constexpr double kGenieRestoreMaxHoldMs = 320.0;
 inline constexpr double kGenieDissolveMs = 160.0;
 // A restored window is shown the moment the pour lands, but its own frames are not there yet: DWM

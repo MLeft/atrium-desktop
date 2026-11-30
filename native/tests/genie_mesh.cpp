@@ -287,7 +287,7 @@ void TestGenieFlightStateMachine()
         atrium::GenieFlightStateMachine sm;
         int minCount = 0;
         const uint64_t id = sm.BeginMinimize(w1, 100.0, [&] { ++minCount; }, true);
-        Require(sm.Tick(110.0).empty() && minCount == 0, "CoverWait must hold minimize before cover frame or 50ms timeout");
+        Require(sm.Tick(110.0).empty() && minCount == 0, "CoverWait must hold minimize before cover frame or the cover timeout");
         sm.NotifyCoverPresented(id, 116.0);
         auto due = sm.Tick(116.0);
         Require(due.size() == 1, "CoverPresented must release minimize callback once");
@@ -298,14 +298,14 @@ void TestGenieFlightStateMachine()
         Require(sm.Tick(116.0 + atrium::kGenieFlightMs).empty() && sm.Empty(), "minimize flight completes at flightMs");
     }
 
-    // 2. CoverTimeout (50ms) fires minimize strictly once even if cover never presents.
+    // 2. The cover timeout fires minimize strictly once even if the cover never presents.
     {
         atrium::GenieFlightStateMachine sm;
         int minCount = 0;
         sm.BeginMinimize(w1, 10.0, [&] { ++minCount; }, true);
-        Require(sm.Tick(59.0).empty(), "before 50ms timeout minimize stays held");
-        auto due = sm.Tick(60.0);
-        Require(due.size() == 1, "50ms timeout must emit minimize callback");
+        Require(sm.Tick(10.0 + atrium::kGenieCoverTimeoutMs - 1.0).empty(), "before the cover timeout minimize stays held");
+        auto due = sm.Tick(10.0 + atrium::kGenieCoverTimeoutMs);
+        Require(due.size() == 1, "the cover timeout must emit minimize callback");
         for (const auto& fn : due)
             fn();
         Require(minCount == 1, "timeout minimize runs strictly once");
@@ -524,12 +524,12 @@ void TestCoverReadyNotifyInvariants()
     // Texture upload / draw skipped: must NOT emit CoverReady so window is not minimized over a blank frame.
     const atrium::GeniePresentedFlags failedDraw = atrium::EvaluateGenieFlightNotify(id, false, false, reportedFirstFrames, reportedPourDone);
     Require(!failedDraw.notify && !failedDraw.firstFrame && !reportedFirstFrames.contains(id), "undrawn flight must not emit first-frame CoverReady");
-    Require(sm.Tick(120.0).empty() && minCalls == 0, "CoverWait holds until real draw or 50ms CoverTimeout");
+    Require(sm.Tick(120.0).empty() && minCalls == 0, "CoverWait holds until a real draw or the cover timeout");
 
-    // 50ms CoverTimeout still releases minimize if draw never succeeds.
-    for (const auto& fn : sm.Tick(150.0))
+    // The cover timeout still releases minimize if the draw never succeeds.
+    for (const auto& fn : sm.Tick(100.0 + atrium::kGenieCoverTimeoutMs))
         fn();
-    Require(minCalls == 1, "failed-draw flight falls back to 50ms CoverTimeout cleanly");
+    Require(minCalls == 1, "failed-draw flight falls back to the cover timeout cleanly");
 
     // Subsequent successful draw emits first-frame notification once and deduplicates later frames.
     const atrium::GeniePresentedFlags firstDraw = atrium::EvaluateGenieFlightNotify(id, true, false, reportedFirstFrames, reportedPourDone);
