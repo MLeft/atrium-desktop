@@ -280,6 +280,10 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
     Require(rim.EdgeSoftness == 3.0 && rim.EdgeLightBoost == 0.0 &&
             new BarSettings().EdgeSoftness == 2.0 && new BarSettings().EdgeLightBoost == 0.8,
         "The rim's softness must clamp to 0.8..3 and the light boost to 0..1.5.");
+    var material = new BarSettings();
+    material.ApplyMaterial(new BarSettings { Preset = "frosted", EdgeSoftness = 2.5, EdgeLightBoost = 1.2 });
+    Require(material.EdgeSoftness == 2.5 && material.EdgeLightBoost == 1.2 && material.Preset == "frosted",
+        "A preset must carry the rim's two fields, or the page reads the result as custom.");
     var extrasDefault = new BarSettings();
     Require(extrasDefault.ShowLaunchpad && extrasDefault.LaunchpadMaterial == "bar" &&
             extrasDefault.LaunchpadLayout == "window" && !extrasDefault.LaunchpadHideLabels &&

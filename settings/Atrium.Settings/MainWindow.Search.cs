@@ -23,6 +23,15 @@ public sealed partial class MainWindow
     {
         if (args.SelectedItem is not SearchHit hit) return;
         SelectPage(hit.Page);
+        var target = hit.Target;
+        if (target == null) return;
+        // Only a control of the page just shown is scrolled to: a page that is still hidden has no
+        // layout, and bringing a control into view there is what took the window down once.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (hit.Page != _page || target.XamlRoot == null || !target.IsLoaded) return;
+            target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = true });
+        });
     }
 
     private List<SearchHit> SearchSettings(string query)
@@ -34,6 +43,9 @@ public sealed partial class MainWindow
             if (page.Contains(query, StringComparison.CurrentCultureIgnoreCase))
                 hits.Add(new SearchHit(i, page, page, null));
             CollectText(_mains[i], i, page, query, hits);
+            // The inspector's switches and sliders sit beside the page, not inside it.
+            if (i < _sides.Length && _sides[i] is { } side)
+                CollectText(side, i, page, query, hits);
         }
         return hits;
     }

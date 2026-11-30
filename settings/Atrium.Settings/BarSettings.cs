@@ -165,6 +165,8 @@ internal sealed partial class BarSettings
         Dispersion = preset.Dispersion;
         Highlight = preset.Highlight;
         Shadow = preset.Shadow;
+        EdgeSoftness = preset.EdgeSoftness;
+        EdgeLightBoost = preset.EdgeLightBoost;
         Tint = preset.Tint;
     }
 

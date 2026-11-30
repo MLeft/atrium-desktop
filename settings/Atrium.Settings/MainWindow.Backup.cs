@@ -88,9 +88,10 @@ public sealed partial class MainWindow
         ShowMessage(InfoBarSeverity.Warning, Loc.T("The file picker is unavailable"),
             Loc.T("Windows does not show it to apps run as administrator. Open the settings without administrator rights."));
 
-    // A file that has none of the settings' own keys is not one of ours (a photo, another app's json).
+    // A settings file is ours when it carries the version key and at least one setting of the bar.
     private static bool LooksLikeSettings(JsonObject o) =>
-        o.ContainsKey("version") || o.ContainsKey("transparency") || o.ContainsKey("pins") || o.ContainsKey("showClock");
+        o.ContainsKey("version") &&
+        (o.ContainsKey("transparency") || o.ContainsKey("blur") || o.ContainsKey("pins") || o.ContainsKey("showClock"));
 
     // The Backup group is built here rather than in XAML: the page's markup stays under its line
     // budget, and its buttons call the pickers above anyway.

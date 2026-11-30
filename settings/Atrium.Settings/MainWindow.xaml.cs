@@ -170,6 +170,7 @@ public sealed partial class MainWindow : Window, IDisposable
             ++_photoSelection;
             StopTiles();
             StopModules();
+            CloseStatusPanel();
         };
 
         _mains =

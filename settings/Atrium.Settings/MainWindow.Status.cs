@@ -35,16 +35,22 @@ public sealed partial class MainWindow
         _statusGlyph.Foreground = new SolidColorBrush(HexColor(color));
         _statusTitle!.Text = title;
         _statusMessage!.Text = message;
+        ApplyStatusTheme();
         card.Visibility = Visibility.Visible;
         // Restarting the timer is the reset: the newest message decides how long the card stays, and
-        // the ring around the close button follows the same countdown.
+        // the ring around the close button follows the same countdown. A warning or an error stays
+        // longer than a plain success: it is the one that may need reading.
         _statusShownAt = DateTime.UtcNow;
-        _statusTimer!.Stop();
+        _statusTimer!.Interval = TimeSpan.FromSeconds(SecondsFor(severity));
+        _statusTimer.Stop();
         _statusTimer.Start();
         _statusRingTimer ??= CreateRingTimer();
         _statusRingTimer.Start();
         _statusRing?.Invalidate();
     }
+
+    private static double SecondsFor(InfoBarSeverity severity) =>
+        severity is InfoBarSeverity.Error or InfoBarSeverity.Warning ? 20 : StatusSeconds;
 
     private void HideStatus()
     {
@@ -160,14 +166,38 @@ public sealed partial class MainWindow
         ds.DrawGeometry(arc, RingAccent(), Stroke);
     }
 
-    private float RemainingShare() =>
-        (float)Math.Clamp(1 - (DateTime.UtcNow - _statusShownAt).TotalSeconds / StatusSeconds, 0, 1);
+    private float RemainingShare()
+    {
+        double total = _statusTimer?.Interval.TotalSeconds ?? StatusSeconds;
+        return (float)Math.Clamp(1 - (DateTime.UtcNow - _statusShownAt).TotalSeconds / total, 0, 1);
+    }
 
     private static Color RingTrack() => ThemeBrush("InkTertiaryBrush") is SolidColorBrush ink
         ? Color.FromArgb(64, ink.Color.R, ink.Color.G, ink.Color.B)
         : Color.FromArgb(64, 0, 0, 0);
 
     private Color RingAccent() => _statusGlyph?.Foreground is SolidColorBrush glyph ? glyph.Color : Colors.White;
+
+    // The card is coloured again every time it appears, so a dark/light switch while the window is
+    // open still finds the right brushes.
+    private void ApplyStatusTheme()
+    {
+        if (_statusCard == null) return;
+        Brush fill = ThemeBrush("CardBrush"), edge = ThemeBrush("CardStrokeBrush");
+        _statusCard.Background = fill;
+        _statusCard.BorderBrush = edge;
+        ContinuousCorners.SetPaint(_statusCard, fill);
+        ContinuousCorners.SetEdge(_statusCard, edge);
+    }
+
+    // The window is closing: stop both clocks and let the Win2D surface go with it.
+    private void CloseStatusPanel()
+    {
+        _statusTimer?.Stop();
+        _statusRingTimer?.Stop();
+        _statusRing?.RemoveFromVisualTree();
+        _statusRing = null;
+    }
 
     private static Color HexColor(string hex) => Color.FromArgb(
         255,
