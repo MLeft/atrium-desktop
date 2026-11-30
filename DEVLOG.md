@@ -11,6 +11,18 @@
 
 ---
 
+## 2026-11-30 · genie 恢复时序改为实时可调（不再重建试参数）
+
+**提交**：`836ffeb`
+
+- 用户反馈：hold 提到 280 ms 后仍「糊一下才清晰」；这类观感参数需要反复试，改为实时调参。
+- 新增：watch tick（300 ms）重读 `%LOCALAPPDATA%\Atrium\genie-tuning.txt`（`flightMs`/`dissolveMs`/`restoreHoldMs`/`restoreMaxHoldMs`，`key=value`），保存即生效；无文件时用编译默认值；日志打印 `genie: tuning ...`。
+- 配套脚本：`.qoder/scripts/genie-tuning.ps1 -HoldMs 600 -MaxHoldMs 700`（`-Reset` 回默认）。
+- 当前实测值：`restoreHoldMs=600` / `restoreMaxHoldMs=700`，待用户判断是否还糊；不糊再逐步下调。
+- 待办：确定最终 hold 后写回 `kGenieRestoreMinHoldMs`；若 600 ms 仍糊，说明不是时间因素，转查快照分辨率与 overlay 层序。
+
+---
+
 ## 2026-11-30 · genie 恢复首帧模糊：延长快照保持
 
 **提交**：`f7c01ee`
