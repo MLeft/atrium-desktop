@@ -336,7 +336,10 @@ std::optional<GenieMinimize::CachedPictureHit> GenieMinimize::LookupCachedPictur
 
 bool GenieMinimize::HasActiveHardwareMinimize(HWND window) const
 {
-    return std::ranges::any_of(hwFlights_, [window](const HardwareFlight& f) { return f.window == window && !f.isRestore; });
+    // A primed flight is not an animation: it waits, transparent, to be turned on.
+    return std::ranges::any_of(hwFlights_, [&](const HardwareFlight& f) {
+        return f.window == window && !f.isRestore && stateMachine_.FindArmed(window) != f.id;
+    });
 }
 
 RECT GenieMinimize::FlightBounds(const RECT& fallback) const { return CollectFlightBounds(flights_, fallback); }
@@ -566,6 +569,7 @@ bool GenieMinimize::Minimize(HWND window, std::function<void()> minimize)
     if (const uint64_t armed = stateMachine_.FindArmed(window); armed != 0) {
         stateMachine_.CancelArmed(armed);
         std::erase_if(hwFlights_, [armed](const HardwareFlight& f) { return f.id == armed; });
+        PublishHardwareFlights();
     }
     WindowSnapshotKey key{};
     QueryWindowSnapshotKey(window, 0, key);
