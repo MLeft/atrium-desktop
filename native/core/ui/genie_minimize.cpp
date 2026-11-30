@@ -440,7 +440,7 @@ void GenieMinimize::Watch()
 
 void GenieMinimize::Minimizing(HWND window)
 {
-    if (!enabled_ || window != held_)
+    if (!enabled_)
         return;
     if (skip_ && skip_(window)) {
         Release(window, false);
@@ -458,9 +458,12 @@ void GenieMinimize::Minimizing(HWND window)
     front_ = nullptr;
     if (!hit || !to) {
         Release(window);
-        Log(L"genie: %p went down without it (picture %d, icon %d)", window, hit.has_value(), to.has_value());
+        Log(L"genie: %p went down without it (picture %d, icon %d, held %p)", window, hit.has_value(), to.has_value(), held_);
         return;
     }
+    // Held as the button is pressed too, for a window the watch had not got to yet: the flight and
+    // the window's own transition must not play together.
+    Hold(window);
     // Its own animations stay off while the pour runs: Windows plays the minimize transition the
     // moment the button is pressed, and with it back on the window shrinks under the flight, which
     // reads as a flash before the pour starts. The flight releases them once it has landed.
