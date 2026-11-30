@@ -439,10 +439,16 @@ void GenieMinimize::Watch()
     snapshots_.Request(root, 64, 64, 0, kLargeMax);
 }
 
-void GenieMinimize::Minimizing(HWND window)
+void GenieMinimize::Minimizing(HWND eventWindow)
 {
     if (!enabled_)
         return;
+    // A layered or owner window reports the minimize of its root: the picture and the bar icon
+    // belong to the root, as they do for the watch.
+    const HWND root = GetAncestor(eventWindow, GA_ROOTOWNER);
+    const HWND window = root ? root : eventWindow;
+    if (window != eventWindow)
+        Log(L"genie: %p minimized its root %p", eventWindow, window);
     if (skip_ && skip_(window)) {
         Release(window, false);
         front_ = nullptr;
@@ -550,6 +556,7 @@ void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hi
     const double nowMs = ClockMs();
     const uint64_t id =
         isRestore ? stateMachine_.BeginRestore(window, nowMs, std::move(cb)) : stateMachine_.BeginMinimize(window, nowMs, std::move(cb), waitForCover);
+    Log(L"genie: %s flight for %p, picture %dx%d", isRestore ? L"restore" : L"minimize", window, hit.picture->width, hit.picture->height);
     hwFlights_.push_back(HardwareFlight{id, hit.pictureId, hit.picture, hit.frame, to, window, isRestore, false, false, nowMs, flightMs_, dissolveMs_});
     PublishHardwareFlights();
 }
