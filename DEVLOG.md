@@ -11,6 +11,50 @@
 
 ---
 
+## 2026-12-01 · 上游同步 v3.1.0：本地 genie 改造退役，改用上游实现
+
+**合并**：`e7d4066..f54b69e`（4 个提交，68 个文件，tag `v3.1.0`）；合并提交 `df7852f`
+
+### 上游带来什么
+
+- `dd1bd71` 独立实现了 issue #263 的同一批 genie 问题：`LargePictureMax()` 按显示器分辨率取快照（钳位 1600–3840）、`Prime()` 预就位（快照与 swap chain 提前上 GPU）、`poured` 标记、`EVENT_SYSTEM_FOREGROUND` 即时 `Hold`、图缓存 `SetMaxBytes(128MB)`、`CoversMonitor`/`SameSize` 辅助函数。
+- `aba786f`：Win+D 组件堆叠 (#251)、隐藏 overlay/MSIX 过滤 (#254)、Win 键系统 Start 透传 (#253)。
+- `dd1bd71` 另含 launchpad 新增应用选择器、游戏规则、托盘与图标修复。
+- `native/CMakeLists.txt` 版本 3.0.0 → 3.1.0。
+
+### 冲突裁决（用户决定：采用上游实现）
+
+本地 master 已有一整套并行 genie 改造（`Armed` 预提交、去掉 `window==held_` 早退、`GA_ROOTOWNER`、租赁式 `Hold`、`kGenieCoverTimeoutMs=500`、`genie-tuning.txt` 实时调参）。两套实现语义重复，用户选择以**上游 v3.1.0 为准**：
+
+| 文件 | 处理 |
+|---|---|
+| `native/core/render/genie_mesh.h` | 取上游：`kGenieRestoreSettleMs=110` + `restoreMaxHoldMs=400` + `coverTimeoutMs=120` 取代本地 minHold/maxHold 320 |
+| `native/core/ui/genie_minimize.cpp` | 取上游：`Prime()` 取代 `Armed`，`poured`、`Foreground`、`LargePictureMax` 取代硬编码 `kLargeMax` |
+| `native/core/ui/genie_minimize.h` | 取上游 |
+| `native/tests/genie_mesh.cpp` | 取上游断言（settle 语义） |
+| `native/core/render/genie_renderer.h` | 手工删掉本地 `case GenieFlightPhase::Armed`（枚举已不存在），上游 `primes` 字段保留 |
+
+本地未冲突的成果全部保留：设置中心备份/搜索、微信角标、玻璃边缘参数、文件堆栈固定展开、`folderStack*`/`edgeSoftness`/`edgeLightBoost` 设置键。
+
+### 验证
+
+- `tools/build.ps1 -Ninja -Tests` 169 步全通过，`dist ready: dist\Atrium`。
+- `genie_mesh_tests` / `shell_taskbar_tests` / `icon_cache_tests` / `tray_click_tests` / `win_key_tests` / `display_settings_tests` / `app_processes_tests` 全退出码 0。
+- `tests/SettingsChecks`：119 键 4-way、732 差分用例、18 slider 全通过。
+
+### 经验教训
+
+1. 本地长期维护的改造一旦上游也实现同一特性，冲突就不再是“同行不同段”，而是整段替代；此时必须先查上游是否已覆盖本地每一项修复（本次上游仍保留 `window != held_` 早退与 flight 前 `Release`），再决定退役范围。
+2. 取上游文件后必须反查本地新增符号的残留引用：`genie_renderer.h` 的 `case Armed` 不属于冲突块，靠 `git grep` 才挖出来。
+3. `.qoder/scripts/genie-tuning.ps1` 与运行时 `genie-tuning.txt` 已随本地实现退役，保留文件但不再生效。
+
+### 待办
+
+- [ ] promote 到 `release\Atrium` 并真机复测：窗口按钮最小化是否仍偶发一帧空白、还原是否仍糊（上游 settle=110 ms 短于本地 minHold=280 ms）。
+- [ ] 版本号 3.1.0 需同步到卸载注册表 `DisplayVersion`。
+
+---
+
 ## 2026-11-30 · 窗口按钮最小化：从“从不接管”到 100% 接管
 
 **提交**：`69df9d8`、`7ccf658`、`f9c2493`
