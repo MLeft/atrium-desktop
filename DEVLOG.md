@@ -50,8 +50,9 @@
 
 ### 待办
 
-- [ ] promote 到 `release\Atrium` 并真机复测：窗口按钮最小化是否仍偶发一帧空白、还原是否仍糊（上游 settle=110 ms 短于本地 minHold=280 ms）。
-- [ ] 版本号 3.1.0 需同步到卸载注册表 `DisplayVersion`。
+- [x] promote 到 `release\Atrium`（`robocopy /MIR` 后 dist/release 的 `Atrium.exe` SHA-256 一致，两进程从 release 运行，`core.log` 出现 `catalog: 251 apps`，无 error/crash）。
+- [ ] 真机复测：窗口按钮最小化是否仍偶发一帧空白、还原是否仍糊。上游 `kGenieRestoreSettleMs` 保持 110 ms 未改（用户决定先按上游原生值验收）。
+- [ ] 版本号 3.1.0 需同步到卸载注册表 `DisplayName`/`DisplayVersion`（当前 `DisplayVersion` 为空，`InstallLocation`/`UninstallString` 已正确指向 release）。
 
 ---
 
