@@ -120,7 +120,6 @@ inline GenieFlightEval EvaluateGenieFlightAt(const GenieFlightDraw& f, double no
         return {t, 1.0f - GenieSmoothStep(0.86f, 1.0f, t), elapsed < flightMs, elapsed >= flightMs};
     }
     case GenieFlightPhase::RestoreHolding: return {0.0f, 1.0f, false, false};
-    case GenieFlightPhase::Armed: return {0.0f, 0.0f, false, false};
     case GenieFlightPhase::Dissolving: {
         const double elapsed = std::max(0.0, nowMs - f.phaseStartMs);
         const float alpha = 1.0f - GenieSmoothStep(0.0f, static_cast<float>(dissolveMs), static_cast<float>(elapsed));
