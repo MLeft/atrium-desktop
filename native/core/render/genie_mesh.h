@@ -21,14 +21,12 @@ inline constexpr float kGenieMinExtentPx = 2.0f;
 inline constexpr int kGenieDefaultPicturePadPx = 2;
 
 inline constexpr double kGenieFlightMs = 560.0;
-inline constexpr double kGenieCoverTimeoutMs = 500.0;
-inline constexpr double kGenieRestoreMaxHoldMs = 320.0;
+inline constexpr double kGenieCoverTimeoutMs = 120.0;
+// A restored window reports visible before its own frames are composed (often 60-100 ms later, longer on 4K),
+// so the picture holds a settle time after that before it dissolves; never past the max hold.
+inline constexpr double kGenieRestoreSettleMs = 110.0;
+inline constexpr double kGenieRestoreMaxHoldMs = 400.0;
 inline constexpr double kGenieDissolveMs = 160.0;
-// A restored window is shown the moment the pour lands, but its own frames are not there yet: DWM
-// first presents the low-resolution thumbnail it kept while the window was minimized and the app's
-// redraw only replaces it later. The picture holds for this long before it starts to dissolve, so
-// the clear snapshot covers that washed-out first frame instead of fading away to it.
-inline constexpr double kGenieRestoreMinHoldMs = 280.0;
 
 struct GenieTiming {
     double flightMs = kGenieFlightMs;
@@ -305,13 +303,13 @@ inline RECT ComputeTightFlightBounds(std::span<const RECT> rects, const RECT& cl
     return RECT{static_cast<LONG>(left), static_cast<LONG>(top), static_cast<LONG>(right), static_cast<LONG>(bottom)};
 }
 
-enum class GenieFlightPhase { CoverWait, Flying, PouringOut, RestoreHolding, Dissolving, Completed, Armed };
+enum class GenieFlightPhase { CoverWait, Flying, PouringOut, RestoreHolding, Dissolving, Completed };
 
 struct GenieFlightConfig {
     double flightMs = kGenieFlightMs;
     double coverTimeoutMs = kGenieCoverTimeoutMs;
+    double restoreSettleMs = kGenieRestoreSettleMs;
     double restoreMaxHoldMs = kGenieRestoreMaxHoldMs;
-    double restoreMinHoldMs = kGenieRestoreMinHoldMs;
     double dissolveMs = kGenieDissolveMs;
 };
 
@@ -357,48 +355,6 @@ public:
         }
         entries_.push_back(std::move(e));
         return entries_.back().id;
-    }
-
-    // A flight that is drawn but invisible: the picture is on the GPU and the layer is in place, so a
-    // minimize only turns it on instead of paying for the upload after the window is gone.
-    uint64_t BeginArmed(HWND window, double nowMs)
-    {
-        FlightEntry e;
-        e.id = ++nextId_;
-        e.window = window;
-        e.isRestore = false;
-        e.phase = GenieFlightPhase::Armed;
-        e.flightStartMs = nowMs;
-        e.meshT = 0.0f;
-        e.opacity = 0.0f;
-        entries_.push_back(std::move(e));
-        return entries_.back().id;
-    }
-
-    uint64_t FindArmed(HWND window) const
-    {
-        for (const FlightEntry& e : entries_)
-            if (e.window == window && e.phase == GenieFlightPhase::Armed)
-                return e.id;
-        return 0;
-    }
-
-    bool ActivateArmed(uint64_t id, double nowMs)
-    {
-        for (FlightEntry& e : entries_)
-            if (e.id == id && e.phase == GenieFlightPhase::Armed) {
-                e.phase = GenieFlightPhase::Flying;
-                e.flightStartMs = nowMs;
-                e.meshT = 0.0f;
-                e.opacity = 1.0f;
-                return true;
-            }
-        return false;
-    }
-
-    void CancelArmed(uint64_t id)
-    {
-        std::erase_if(entries_, [id](const FlightEntry& e) { return e.id == id && e.phase == GenieFlightPhase::Armed; });
     }
 
     uint64_t BeginRestore(HWND window, double nowMs, std::function<void()> onRestore)
@@ -563,15 +519,15 @@ private:
                 due.push_back(std::exchange(e.restoreCb, nullptr));
         }
         if (e.phase == GenieFlightPhase::RestoreHolding) {
-            const double restoreMaxHoldMs = std::max(0.0, config_.restoreMaxHoldMs);
-            const double restoreMinHoldMs = std::max(0.0, config_.restoreMinHoldMs);
+            const double maxHoldEnd = e.restoreHoldStartMs + std::max(0.0, config_.restoreMaxHoldMs);
+            const double settledAt =
+                e.restoreObserved ? std::max(e.restoreHoldStartMs, e.restoreObservedAtMs + std::max(0.0, config_.restoreSettleMs)) : maxHoldEnd;
             e.meshT = 0.0f;
             e.opacity = 1.0f;
-            if (!e.restoreObserved && (nowMs - e.restoreHoldStartMs) < restoreMaxHoldMs)
+            const double dissolveAt = std::min(settledAt, maxHoldEnd);
+            if (nowMs < dissolveAt)
                 return;
-            if ((nowMs - e.restoreHoldStartMs) < restoreMinHoldMs)
-                return;
-            e.dissolveStartMs = nowMs;
+            e.dissolveStartMs = dissolveAt;
             e.phase = GenieFlightPhase::Dissolving;
         }
         if (e.phase == GenieFlightPhase::Dissolving) {
@@ -586,8 +542,6 @@ private:
 
     void AdvanceFlightEntry(FlightEntry& e, double nowMs, std::vector<std::function<void()>>& due) const
     {
-        if (e.phase == GenieFlightPhase::Armed)
-            return;
         if (e.isRestore)
             AdvanceRestoreEntry(e, nowMs, due);
         else

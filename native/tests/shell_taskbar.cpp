@@ -91,13 +91,13 @@ bool TestPendingRestoresAndHiddenWindows()
         std::fprintf(stderr, "FAIL: shell_taskbar IsSystemHelperWindowClass check failed\n");
         return false;
     }
-    if (atrium::IsHiddenMainWindowCandidate(false, false, 0, false, false, L"App", L"MainWnd") ||
-        atrium::IsHiddenMainWindowCandidate(false, false, 0, true, true, L"App", L"MainWnd") ||
-        atrium::IsHiddenMainWindowCandidate(false, false, 0, true, false, L"", L"MainWnd") ||
-        atrium::IsHiddenMainWindowCandidate(false, false, 0, true, false, L"Default IME", L"IME") ||
-        atrium::IsHiddenMainWindowCandidate(false, false, 0, true, false, L"MSCTFIME UI", L"MSCTFIME UI") ||
-        atrium::IsHiddenMainWindowCandidate(false, false, 0, true, false, L"GDI+ Window", L"GDI+ Window") ||
-        !atrium::IsHiddenMainWindowCandidate(false, false, 0, true, false, L"Main Window", L"AppFrame")) {
+    if (atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, 0, false, false, L"App", L"MainWnd") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, 0, true, true, L"App", L"MainWnd") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, 0, true, false, L"", L"MainWnd") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, 0, true, false, L"Default IME", L"IME") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, 0, true, false, L"MSCTFIME UI", L"MSCTFIME UI") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, 0, true, false, L"GDI+ Window", L"GDI+ Window") ||
+        !atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, 0, true, false, L"Main Window", L"AppFrame")) {
         std::fprintf(stderr, "FAIL: shell_taskbar IsHiddenMainWindowCandidate check failed\n");
         return false;
     }
@@ -177,6 +177,12 @@ bool TestWebAppAndLauncherMatching()
         !atrium::ParseIconResource(L"C:\\Folder,With,Commas\\app.ico", iconPath, iconIndex) || iconPath != L"C:\\Folder,With,Commas\\app.ico" ||
         iconIndex != 0) {
         std::fprintf(stderr, "FAIL: shell_taskbar ParseIconResource check failed\n");
+        return false;
+    }
+    if (!atrium::IsHostRelaunchIcon(L"") || !atrium::IsHostRelaunchIcon(L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe,0") ||
+        !atrium::IsHostRelaunchIcon(L"\"C:\\Users\\u\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Edge Profile.ico\",0") ||
+        atrium::IsHostRelaunchIcon(L"\"C:\\Users\\u\\Web Applications\\_crx_abc\\WhatsApp.ico\",0")) {
+        std::fprintf(stderr, "FAIL: shell_taskbar IsHostRelaunchIcon check failed\n");
         return false;
     }
 
@@ -286,12 +292,96 @@ bool TestCloseWindowDecision()
     return true;
 }
 
+bool TestOverlayWindowFiltering()
+{
+    if (atrium::HasAppFrameStyle(WS_POPUP | WS_BORDER, 0) || !atrium::HasAppFrameStyle(WS_CAPTION, 0) ||
+        !atrium::HasAppFrameStyle(WS_POPUP | WS_THICKFRAME, 0) || !atrium::HasAppFrameStyle(WS_POPUP | WS_MINIMIZEBOX, 0) ||
+        !atrium::HasAppFrameStyle(WS_POPUP, WS_EX_APPWINDOW)) {
+        std::fprintf(stderr, "FAIL: shell_taskbar HasAppFrameStyle check failed\n");
+        return false;
+    }
+    if (atrium::IsHiddenMainWindowCandidate(false, false, WS_POPUP, WS_EX_TOPMOST, true, false, L"Claude", L"Chrome_WidgetWin_1") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_POPUP, 0, true, false, L"Overlay", L"AppFrame") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, WS_EX_NOACTIVATE, true, false, L"Panel", L"AppFrame") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_CHILD | WS_CAPTION, 0, true, false, L"Child", L"AppFrame") ||
+        atrium::IsHiddenMainWindowCandidate(false, false, WS_OVERLAPPEDWINDOW, WS_EX_TRANSPARENT | WS_EX_LAYERED, true, false, L"Ghost", L"AppFrame") ||
+        !atrium::IsHiddenMainWindowCandidate(false, false, WS_POPUP | WS_THICKFRAME, 0, true, false, L"Main", L"AppFrame") ||
+        !atrium::IsHiddenMainWindowCandidate(false, false, WS_POPUP | WS_MINIMIZEBOX, 0, true, false, L"Main", L"AppFrame") ||
+        !atrium::IsHiddenMainWindowCandidate(false, false, WS_POPUP, WS_EX_APPWINDOW, true, false, L"Main", L"AppFrame")) {
+        std::fprintf(stderr, "FAIL: shell_taskbar hidden overlay filtering check failed\n");
+        return false;
+    }
+    const std::vector<atrium::HiddenWindow> overlays{
+        {{0, 0, 1134, 361}, WS_POPUP, WS_EX_TOPMOST, false, true, false, true, false},
+        {{0, 0, 1200, 800}, WS_POPUP, 0, false, true, false, true, false},
+        {{0, 0, 1200, 800}, WS_OVERLAPPEDWINDOW, WS_EX_NOACTIVATE, false, true, false, true, false},
+        {{0, 0, 1200, 800}, WS_CHILD | WS_CAPTION, 0, false, true, false, true, false},
+        {{0, 0, 1200, 800}, WS_OVERLAPPEDWINDOW, WS_EX_TRANSPARENT | WS_EX_LAYERED, false, true, false, true, false},
+    };
+    const std::vector<atrium::HiddenWindow> withCustomChrome{
+        {{0, 0, 1134, 361}, WS_POPUP, WS_EX_TOPMOST, false, true, false, true, false},
+        {{0, 0, 1200, 800}, WS_POPUP | WS_THICKFRAME, 0, false, true, false, true, false},
+    };
+    if (atrium::PickHiddenMainWindow(overlays) != -1 || atrium::PickHiddenMainWindow(withCustomChrome) != 1) {
+        std::fprintf(stderr, "FAIL: shell_taskbar PickHiddenMainWindow overlay check failed\n");
+        return false;
+    }
+    if (atrium::IsVisibleAppWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, true, 800, 600) ||
+        atrium::IsVisibleAppWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, false, 90, 50) ||
+        atrium::IsVisibleAppWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_TRANSPARENT | WS_EX_LAYERED, false, false, 800, 600) ||
+        atrium::IsVisibleAppWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, false, 1134, 361) ||
+        !atrium::IsVisibleAppWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_TOPMOST, false, false, 800, 600)) {
+        std::fprintf(stderr, "FAIL: shell_taskbar IsVisibleAppWindowCandidate check failed\n");
+        return false;
+    }
+    return true;
+}
+
+bool TestPackagedManifestSelection()
+{
+    const char* claudeXml = "<Applications>"
+                            "<Application Id=\"QuickEntry\" Executable=\"app\\Claude.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+                            "<uap:VisualElements DisplayName=\"Claude Quick Entry\" AppListEntry=\"none\" />"
+                            "</Application>"
+                            "<Application Id=\"Claude\" Executable=\"app\\Claude.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+                            "<uap:VisualElements DisplayName=\"Claude\" Square150x150Logo=\"Assets\\Logo.png\" />"
+                            "</Application>"
+                            "</Applications>";
+    const char* selfClosingXml = "<Applications>"
+                                 "<Application Id=\"Stub\" Executable=\"app\\Other.exe\" />"
+                                 "<Application Id=\"Hidden\" Executable=\"app\\Helper.exe\">"
+                                 "<uap3:VisualElements DisplayName=\"Hidden\" AppListEntry=\"none\" />"
+                                 "</Application>"
+                                 "</Applications>";
+    const char* normalizedXml = "<Applications>"
+                                "<Application Id=\"Hidden\" Executable=\"./app/Claude.exe\">"
+                                "<uap3:VisualElements AppListEntry=\"none\" />"
+                                "</Application>"
+                                "<Application Id=\"Visible\" Executable=\".\\APP/Claude.exe\">"
+                                "<uap3:VisualElements DisplayName=\"Claude\" />"
+                                "</Application>"
+                                "</Applications>";
+    const char* allHiddenXml = "<Applications>"
+                               "<Application Id=\"OtherHidden\" Executable=\"app\\Other.exe\"><uap:VisualElements AppListEntry=\"none\" /></Application>"
+                               "<Application Id=\"MainHidden\" Executable=\"app\\Claude.exe\"><uap:VisualElements AppListEntry=\"none\" /></Application>"
+                               "</Applications>";
+    if (atrium::SelectPackagedAppIdFromManifest(claudeXml, "app\\Claude.exe") != "Claude" ||
+        atrium::SelectPackagedAppIdFromManifest(selfClosingXml, "app\\Missing.exe") != "Stub" ||
+        atrium::SelectPackagedAppIdFromManifest(normalizedXml, ".\\app\\Claude.exe") != "Visible" ||
+        atrium::SelectPackagedAppIdFromManifest(allHiddenXml, "app\\Claude.exe") != "MainHidden" ||
+        atrium::SelectPackagedAppIdFromManifest(allHiddenXml, "app\\Missing.exe") != "OtherHidden") {
+        std::fprintf(stderr, "FAIL: shell_taskbar SelectPackagedAppIdFromManifest check failed\n");
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main()
 {
     if (!TestWindowResponsive() || !TestGamePredicates() || !TestPendingRestoresAndHiddenWindows() || !TestModalRestoreAndActivation() ||
-        !TestWebAppAndLauncherMatching() || !TestCloseWindowDecision())
+        !TestWebAppAndLauncherMatching() || !TestCloseWindowDecision() || !TestOverlayWindowFiltering() || !TestPackagedManifestSelection())
         return 1;
     std::printf("ok: shell_taskbar checks passed\n");
     return 0;
