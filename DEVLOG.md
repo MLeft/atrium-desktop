@@ -12,6 +12,17 @@
 
 ---
 
+## 2026-12-01 · 向上游提 PR #280（问题 1：托盘面板列数重算）
+
+- 上游回复 issue #276：问题 1 采用方案 A、欢迎提 PR；问题 2 决定保持镜像模式现状（理由：接管模式默认开启已能覆盖；镜像模式下点不到时拉主窗口对部分应用语义不对，同程序多开还可能拉起另一个实例），因此本地问题 2 的改动**不提 PR**，只保留在 `master`。
+- 分支：`fix/tray-panel-columns`，基于 `upstream/main`（`--no-track`），cherry-pick 本地 `158bec8`，单文件 `native/core/ui/tray_panel.cpp`（+7）。
+- 验证：该分支 `build.ps1 -Ninja` 通过；`tray_click_tests` / `shell_taskbar_tests` / `icon_cache_tests` 退出码 0。
+- PR：wynter-yaxley/atrium-desktop#280（base `main`），按仓库模板写了 What / How it was verified / Checklist；硬件按既定的对外脱敏规则只写显示器数量、分辨率与「Intel 集显」。
+- 已回到 `master` 并重新构建 `dist`，使构建产物与本机运行版本一致（`release` 未动、未重启）。
+- 待办：等作者复核。若合并，下次同步上游时本地托盘面板改动会与上游版本重合（改动一致，应无冲突）。
+
+---
+
 ## 2026-12-01 · 重写 master 历史清除已泄露文本（远端分支重建）
 
 - 背景：`master` 已公开推送到个人 fork，历史提交里的 `DEVLOG.md` 仍残留绝对路径与具体应用名（当前版本已改，历史未改）。
