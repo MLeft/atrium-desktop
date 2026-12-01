@@ -234,8 +234,11 @@ void TestPointerRightFallbackAndActionTarget()
     Check(icon.ActionTarget().identity == L"uid:2:2:2" && icon.ActionTarget().runtime == std::vector<int>{20, 30},
           "ActionTarget returns strict Explorer binding when explorerTarget is set");
 
-    Check(!ShouldAllowExeForegroundFallback(false), "ordinary tray clicks never fall back to ForegroundExisting by exe");
-    Check(ShouldAllowExeForegroundFallback(true), "Dock OpenExisting retains exe foreground wake fallback");
+    Check(ShouldTryExeForeground(Action::Left, false), "a left click shows the app's existing window before the system overflow");
+    Check(ShouldTryExeForeground(Action::Double, false), "a double click may do the same");
+    Check(!ShouldTryExeForeground(Action::Right, false), "a right click opens the icon's own menu, never the window");
+    Check(!ShouldTryExeForeground(Action::DoubleContinuation, false), "a continued double click adds no foreground step");
+    Check(ShouldTryExeForeground(Action::Right, true), "Dock OpenExisting retains exe foreground wake fallback");
 }
 
 void TestRecordPidAndPopupPolicies()

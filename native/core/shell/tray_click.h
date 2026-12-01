@@ -99,6 +99,15 @@ inline bool ShouldAttemptPointerRightFallback(const DispatchResult& result, bool
            !result.attempts.back().observed;
 }
 
+// A click on a tray icon asks for the app behind it. When the icon itself cannot be reached (it sits in
+// the closed overflow, UIA_E_ELEMENTNOTAVAILABLE) that app's own window is the closest honest answer, and
+// showing a window that already exists costs no system UI, so an ordinary left click may try it too. Only
+// the Dock's wake of a program with no window needs the caller's allowProgramWake.
+inline bool ShouldTryExeForeground(Action action, bool allowProgramWake)
+{
+    return allowProgramWake || action == Action::Left || action == Action::Double;
+}
+
 // Next to the click: above and to the right of it, else below or to the left; in `work`.
 inline POINT PlaceMenu(POINT at, int w, int h, const RECT& work)
 {

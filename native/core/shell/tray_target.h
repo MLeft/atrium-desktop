@@ -64,7 +64,6 @@ inline ResolvedTarget ResolveTarget(const TargetKey& request, const ShellSession
         return {static_cast<size_t>(-1), Resolution::Conflict};
     return result;
 }
-inline bool ShouldAllowExeForegroundFallback(bool allowProgramWake) { return allowProgramWake; }
 inline bool SameGestureTarget(const TargetKey& a, const TargetKey& b)
 {
     if (!a.shell.Valid() || a.shell != b.shell || a.exe != b.exe || a.identity != b.identity)
