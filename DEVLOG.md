@@ -11,6 +11,36 @@
 
 ---
 
+## 2026-12-01 · 托盘面板两处上游既有缺陷：列数晚一拍、首次点击弹原生溢出区
+
+两者都是上游既有实现（`tray_panel.cpp` / `tray_actions.cpp` 两侧都没改过），与 v3.1.0 无关。
+
+### 1. 面板列数用的是上一次快照（5 栏而非 6 栏）
+
+- 现象：面板先以 5 栏显示 21 个图标（最后一行只有 1 个），左边缘与托盘入口 `^` 不对齐；下一次打开变 6 栏就对齐了。
+- 根因：`TrayPanel::Open()` 先 `icons_ = model_.Icons(), columns_ = Cols()` 把列数**冻结**在打开瞬间的旧列表上（当时 20 个），随后 `model_.Refresh()` 异步才拿到真实的 21 个；`Refresh()` 只重建 `icons_`，从不重算 `columns_`。`tray_panel.h` 的注释写明冻结是为了“新增图标不重排已有行”。
+- 日志：`09:47:04 panel opened (20 icons)` → 刷新后 21 个；`09:59:44 panel opened (21 icons)` → 6 栏。
+- 修复：`Refresh()` 重建列表后重算列数，但只在**指针不在任何图标上、且无弹出会话**时重排，避免悬停中的行跳动。
+
+### 2. 首次点击面板图标弹出了系统原生托盘
+
+- 根因：`RunClickJob()` 在“没观察到响应”时无条件兜底 `ShowOverflow()`，后者 `Invoke` Explorer 的溢出箭头，把原生溢出区弹出来。
+- 日志（`某个只活在溢出区的应用`）：`uia-invoke hr=0x80040201`（UIA_E_ELEMENTNOTAVAILABLE）→ `legacy-default` 同样失败 → `overflow chevron hr=0` → `click end result=system-tray elapsed=359 ms`；随后再点同一图标 141 ms `observed`，因为溢出区已被打开、元素可用了。图标 `offscreen=1 enabled=0 overflowExists=0`，即只存在于未展开的原生溢出区。
+- 附带发现：面板点击传 `allowProgramWake=false`，所以「唤出应用已有窗口」这步被整段跳过，直接落到弹原生托盘；只有通知卡片的点击才允许。
+- 修复：新增 `tray::ShouldTryExeForeground(action, allowProgramWake)`（`tray_click.h`），左键/双击一律允许先 `ForegroundExisting`（只显示已存在的窗口，从不启动程序，无系统 UI），失败才仍走原来的 `ShowOverflow`；右键与双击延续不动。删掉 `tray_target.h` 的旧谓词 `ShouldAllowExeForegroundFallback`，`native/tests/tray_click.cpp` 断言同步为 5 条新用例。
+
+### 验证
+
+- `build.ps1 -Ninja -Tests` 通过；`tray_click_tests` → `tray dispatch: all scenarios passed`（exit 0）。
+- 已 promote 到 `release\Atrium` 并重启。
+
+### 待办
+
+- [ ] 用户复测：面板打开后是否自动从 5 栏变 6 栏并对齐；首次点击只存在于原生溢出区的图标（如 `某个只活在溢出区的应用`），是否变成唤出应用窗口而不是弹系统托盘。
+- [ ] 未提上游：若验证有效，按既定策略先向上游提 issue（附 `0x80040201` 与 `result=system-tray` 证据），等作者确认后再谈 PR。
+
+---
+
 ## 2026-12-01 · 上游同步 v3.1.0：本地 genie 改造退役，改用上游实现
 
 **合并**：`e7d4066..f54b69e`（4 个提交，68 个文件，tag `v3.1.0`）；合并提交 `df7852f`
