@@ -11,6 +11,15 @@
 
 ---
 
+## 2026-12-01 · 对外内容脱敏：issue #276 回改与规则固化
+
+- 用户要求：提交代码/issue 时，如非必要不暴露本机软硬件信息，避免个人信息泄露。
+- 回改已经公开的 issue #276：应用名与可执行文件路径 → `<app>` / `<path>\<app>.exe`，进程标识（`identity=uid:…`）→ `<redacted>`，精确 OS 构建号 → `Windows 11 26H2`，显卡具体型号 → `Intel 集显`，虚拟显示器型号与用户目录实际路径 → 泛化描述；错误码（`0x80040201`）、状态位（`offscreen=1` / `enabled=0`）、耗时全部保留，不影响复现。
+- 新增规则 `.qoder/rules/privacy-redaction.md`：分类脱敏表 + 必须保留的证据字段 + 日志片段写法 + 提交前自查清单。`.qoder/` 已在 `.git/info/exclude`，规则文件不随仓库分发。
+- 仓库自查：`DEVLOG.md` / `docs/` / `.github/` 无用户名、内网地址、硬件型号与完整安装路径；本文件先前那条具体应用名已改为泛化描述。`docs/TRAY.md` 里的上游构建号属于原文，不改。
+
+---
+
 ## 2026-12-01 · 托盘面板两处上游既有缺陷：列数晚一拍、首次点击弹原生溢出区
 
 两者都是上游既有实现（`tray_panel.cpp` / `tray_actions.cpp` 两侧都没改过），与 v3.1.0 无关。
@@ -36,7 +45,7 @@
 
 ### 开启「接管托盘图标」（trayHost）后的实测
 
-- `settings.json` 的 `trayHost` 由 `false` 改为 `true`（备份 `settings.json.bak-trayhost`）。重启后 `tray host: on, apps asked to add their icons again`，宿主列出了全部应用图标（含 `<app>.exe` 某个只活在溢出区的应用），`Explorer's taskbar came first; moved back (first again)` 说明抢占与保序正常。
+- `settings.json` 的 `trayHost` 由 `false` 改为 `true`（备份 `settings.json.bak-trayhost`）。重启后 `tray host: on, apps asked to add their icons again`，宿主列出了全部应用图标（含之前点不动的那个），`Explorer's taskbar came first; moved back (first again)` 说明抢占与保序正常。
 - 干净退出：`11:11:49 tray host: off` → `11:11:49 core: exited`，用户确认**原生托盘图标仍在**。历史那次“退出后原生托盘清空”未复现，因此不实施“销毁宿主前广播 `TaskbarCreated`”的兜底修复。
 - 由此修正旧结论：那次清空更可能是强杀 Atrium（连带 guard 子进程）+ `hideTaskbar` 遗留 `ABS_AUTOHIDE` 叠加所致，而非析构未广播 `TaskbarCreated`。
 
