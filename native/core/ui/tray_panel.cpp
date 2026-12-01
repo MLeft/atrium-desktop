@@ -151,6 +151,13 @@ void TrayPanel::Refresh()
     icons_.clear();
     for (size_t i : tray::StableOrder(oldKeys, freshKeys))
         icons_.push_back(std::move(fresh[i]));
+    // The panel was sized from the list the model had when it opened; the count here is the live one, and
+    // a count that no longer matches the frozen columns leaves a short last row and a narrower panel whose
+    // left edge misses the tray entry. Reflow only while nothing is under the pointer, so a hovered row
+    // does not move.
+    if (hover_.empty() && sessionMode_ == SessionMode::None) {
+        columns_ = 0, columns_ = Cols();
+    }
     if (const auto newHoverIdx = hoverTarget ? FindTargetIndex(icons_, *hoverTarget) : std::nullopt)
         hover_ = L"icon:" + std::to_wstring(*newHoverIdx);
     else if (hadIconHover)
