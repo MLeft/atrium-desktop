@@ -8,6 +8,17 @@
 - 上游同步必须写明合并区间（`<old>..<new>`）与提交数。
 - 只记录事实与结论，不搬运大段代码；文件用仓库相对路径。
 - 每条至少覆盖：做了什么、上游新增了什么、冲突如何解决、经验教训、待办。
+- **本文件对外可见**（随 `master` 推到个人 fork），写法遵守 `.qoder/rules/privacy-redaction.md`：不写绝对路径、具体应用名与可执行文件路径、`identity`/PID、硬件型号、精确 OS 构建号与账号信息；但错误码、状态位、时序与耗时照旧保留。
+
+---
+
+## 2026-12-01 · DEVLOG 自身纳入脱敏范围
+
+- 背景：`master` 会推送到个人 fork（公开），`DEVLOG.md` 因此也是对外内容，与 issue/PR 适用同一套规则。
+- 已回改：构建验证里的绝对路径 → 仓库相对路径（`dist\Atrium`）；某个托盘缺陷证据里的具体应用名 → 泛化描述。
+- 保留：分辨率（`3840x2160` 等）与图标数、耗时、错误码——它们是复现与结论的必要依据，规则已允许保留分辨率。
+- 约定：文件头新增一条“本文件对外可见”的写法约束，后续条目按同样粒度写。
+- 历史提交里仍有旧文本（路径与应用名），改历史需强推，暂不处理；`git log -p` 可见。
 
 ---
 
@@ -34,7 +45,7 @@
 ### 2. 首次点击面板图标弹出了系统原生托盘
 
 - 根因：`RunClickJob()` 在“没观察到响应”时无条件兜底 `ShowOverflow()`，后者 `Invoke` Explorer 的溢出箭头，把原生溢出区弹出来。
-- 日志（`某个只活在溢出区的应用`）：`uia-invoke hr=0x80040201`（UIA_E_ELEMENTNOTAVAILABLE）→ `legacy-default` 同样失败 → `overflow chevron hr=0` → `click end result=system-tray elapsed=359 ms`；随后再点同一图标 141 ms `observed`，因为溢出区已被打开、元素可用了。图标 `offscreen=1 enabled=0 overflowExists=0`，即只存在于未展开的原生溢出区。
+- 日志（某个只活在溢出区的应用）：`uia-invoke hr=0x80040201`（UIA_E_ELEMENTNOTAVAILABLE）→ `legacy-default` 同样失败 → `overflow chevron hr=0` → `click end result=system-tray elapsed=359 ms`；随后再点同一图标 141 ms `observed`，因为溢出区已被打开、元素可用了。图标 `offscreen=1 enabled=0 overflowExists=0`，即只存在于未展开的原生溢出区。
 - 附带发现：面板点击传 `allowProgramWake=false`，所以「唤出应用已有窗口」这步被整段跳过，直接落到弹原生托盘；只有通知卡片的点击才允许。
 - 修复：新增 `tray::ShouldTryExeForeground(action, allowProgramWake)`（`tray_click.h`），左键/双击一律允许先 `ForegroundExisting`（只显示已存在的窗口，从不启动程序，无系统 UI），失败才仍走原来的 `ShowOverflow`；右键与双击延续不动。删掉 `tray_target.h` 的旧谓词 `ShouldAllowExeForegroundFallback`，`native/tests/tray_click.cpp` 断言同步为 5 条新用例。
 
