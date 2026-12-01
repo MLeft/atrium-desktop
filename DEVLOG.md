@@ -34,10 +34,17 @@
 - `build.ps1 -Ninja -Tests` 通过；`tray_click_tests` → `tray dispatch: all scenarios passed`（exit 0）。
 - 已 promote 到 `release\Atrium` 并重启。
 
+### 开启「接管托盘图标」（trayHost）后的实测
+
+- `settings.json` 的 `trayHost` 由 `false` 改为 `true`（备份 `settings.json.bak-trayhost`）。重启后 `tray host: on, apps asked to add their icons again`，宿主列出了全部应用图标（含 `<app>.exe` 某个只活在溢出区的应用），`Explorer's taskbar came first; moved back (first again)` 说明抢占与保序正常。
+- 干净退出：`11:11:49 tray host: off` → `11:11:49 core: exited`，用户确认**原生托盘图标仍在**。历史那次“退出后原生托盘清空”未复现，因此不实施“销毁宿主前广播 `TaskbarCreated`”的兜底修复。
+- 由此修正旧结论：那次清空更可能是强杀 Atrium（连带 guard 子进程）+ `hideTaskbar` 遗留 `ABS_AUTOHIDE` 叠加所致，而非析构未广播 `TaskbarCreated`。
+
 ### 待办
 
-- [ ] 用户复测：面板打开后是否自动从 5 栏变 6 栏并对齐；首次点击只存在于原生溢出区的图标（如 `某个只活在溢出区的应用`），是否变成唤出应用窗口而不是弹系统托盘。
-- [ ] 未提上游：若验证有效，按既定策略先向上游提 issue（附 `0x80040201` 与 `result=system-tray` 证据），等作者确认后再谈 PR。
+- [x] 实测：面板列数已随真实图标数重算；开启托盘接管后图标点击改走宿主直投路径，不再依赖 UIA 隔空点击。
+- [x] 退出实测：原生托盘图标正常保留，无需额外兜底。
+- [ ] 未提上游：若继续验证有效，按既定策略先向上游提 issue（附 `0x80040201` 与 `result=system-tray` 证据），等作者确认后再谈 PR。
 
 ---
 
