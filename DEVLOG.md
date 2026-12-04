@@ -12,6 +12,32 @@
 
 ---
 
+## 2026-12-04 · 同步上游 10 个提交；托盘面板 span 宽度方案落到 `local`
+
+### 1. 同步 `90fab69..5f90b89`（10 个提交）
+
+- 合并为 `0b9fc0d`。冲突只有 `native/core/ui/tray_panel.cpp` 一处：本地 `158bec8` 的“每次刷新都重算列数”已被上游 PR #280（`98cc9d7`）的 `reflowOnRefresh_` 首次刷新定形取代，取上游版本。
+- 工作区未提交的 span 方案（`tray_panel.cpp`/`.h` + 设置中心 `TrayScene`）先 stash 后 pop；pop 时两个文件各有一处**纯注释**冲突（`std::exchange` 那行已自动合并），取本地措辞——宽度改由 span 决定后，注释里“列数决定宽度”的说法不再成立。恢复后与 stash 内容 diff 为空。
+
+### 2. 构建与验证
+
+- `build.ps1 -Ninja` 78 步通过（上游新增 `system_search*`、`taskbar_audio*` 等模块）。
+- 首次 `SettingsChecks` 失败：`4-way key mismatch (Settings.ToJson vs schema): missing=[taskbarAppVolume,taskbarAppVolumeStep]`。根因不是合并遗漏：C++ `settings.cpp`、C# `BarSettings`、schema 三侧都有这两个键，是**未带 `-Tests`** 构建沿用了旧的 `display_settings_tests.exe`（4-way 里 `Settings.ToJson` 来自该 C++ 产物）。带 `-Tests` 重编后 129 keys(4-way)/791 差分/19 sliders 通过。
+- promote 到 `release`：`Atrium.exe` 与 `dist` 哈希一致，两个进程均自 `release` 启动（启动时间晚于二进制写入），`core.log` 有 `catalog: 352 Windows settings and system tools` / `catalog: 252 apps`，无 error/crash。
+- 卸载注册表 `DisplayName`/`DisplayVersion` 同步为 `3.1.0`（`InstallLocation` 已由程序自身指向 `release`）。
+
+### 3. 提交
+
+- span 宽度方案（`Pad()`/`SpanPx()`/`Place()` + `TrayScene` 预览同规则）3 个文件作为一个提交进 `local`；与已合入上游的 PR #280 是两个不同问题（#280 管“面板打开期间不许变宽变窄”，本方案管“左缘锚定托盘入口”）。
+- 待办：若作者对“左缘锚定托盘入口”的效果感兴趣，按流程先提 issue 再谈 PR。
+
+### 4. 经验
+
+- 上游新增设置键后，本地 `SettingsChecks` 可能用旧测试产物误报“设置键缺失”：看到 `missing=[...]` 先比 `native/build/**/display_settings_tests.exe` 与 `native/core/settings.cpp` 的时间戳，再判断是否真的缺键，别急着改 C# 侧。
+- stash pop 的冲突解决若用了 `git add`，这些文件会停在 Staged；要让工作区回到“仅未暂存改动”，用 `git restore --staged -- <files>`，不影响文件内容。
+
+---
+
 ## 2026-12-04 · 个人开发分支 master → local（同名推送 origin）
 
 - 背景：统一 fork 二开约定——个人开发分支固定命名为 `local`，不再占用 `master`/`main` 这类易与上游镜像混淆的名字；本仓库因历史原因一直用 `master`，本次迁移。

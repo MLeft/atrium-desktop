@@ -102,6 +102,8 @@ private:
     D2D1_SIZE_F Size() const; // content, DIP
     int Cols() const;
     float Margin() const; // DIP: from the panel's edges to what is seen inside
+    float Pad() const;    // DIP: from its left and right edges to the grid (the rest goes beside the columns)
+    int SpanPx() const;   // the tray entry to the bar's end, screen px; 0 when that is not the panel's width
     D2D1_RECT_F CellRect(size_t i) const; // icon i's cell, DIP
     RECT CellScreenRect(size_t i) const;  // icon i's cell, physical screen pixels
     void ArmTip();  // the hovered icon's tooltip after the system's delay
@@ -125,8 +127,8 @@ private:
     POINT lastAt_{};
     ULONGLONG lastWhen_ = 0;
     bool tracking_ = false;
-    int columns_ = 0; // settled at the first refresh of an open session, so additions do not reflow existing rows
-    bool reflowOnRefresh_ = false; // set when the panel opens: its first refresh may still settle the columns
+    int columns_ = 0; // settled when the panel opens (it spans from the tray entry to the bar's end), so additions do not reflow existing rows
+    bool reflowOnRefresh_ = false; // the first refresh of a session may still settle it
     RECT anchor_{}, bar_{};
     HWND previous_ = nullptr;
     float radius_ = 30;

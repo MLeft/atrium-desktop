@@ -75,35 +75,65 @@ TrayPanel::~TrayPanel()
 
 float TrayPanel::Margin() const { return std::clamp(radius_ * 0.65f, 14.f, 22.f); }
 
+// The panel is as wide as the bar left of its right end, from the tray entry: its left edge sits
+// under the entry whatever the icon count, which a width derived from the columns never did (only
+// the count that happened to fill the tray entry to the bar's end lined up). A side edge, an
+// unknown entry, or a room narrower than four columns keeps the columns' width instead.
+int TrayPanel::SpanPx() const
+{
+    const bool horizontal = bar_.right - bar_.left > bar_.bottom - bar_.top;
+    if (!horizontal || anchor_.right <= anchor_.left || bar_.right <= anchor_.left)
+        return 0;
+    const int span = int(bar_.right - anchor_.left);
+    return float(span) >= (4 * kCell + 2 * kAir) * PopupScale(bar_) ? span : 0;
+}
+
 int TrayPanel::Cols() const
 {
     if (columns_)
         return columns_;
+    if (const int span = SpanPx())
+        return std::clamp(int((float(span) / PopupScale(bar_) - 2 * kAir) / kCell), 4, 6);
     const int n = int(icons_.size()), rows = std::max(1, (n + 5) / 6);
     return std::clamp((n + rows - 1) / rows, 4, 6);
 }
 
+float TrayPanel::Pad() const { return std::max(kAir, (Size().width - float(Cols()) * kCell) / 2); }
+
 D2D1_SIZE_F TrayPanel::Size() const
 {
-    int cols = Cols(), rows = std::max(1, int((icons_.size() + size_t(cols) - 1) / size_t(cols)));
-    const float m = Margin();
-    return D2D1::SizeF(2 * (m - kAir) + float(cols) * kCell, (m - kAir) + float(rows) * kCell - kAir + 2 * kSplit + kFooterH + m);
+    const int cols = Cols(), rows = std::max(1, int((icons_.size() + size_t(cols) - 1) / size_t(cols)));
+    const float m = Margin(), h = (m - kAir) + float(rows) * kCell - kAir + 2 * kSplit + kFooterH + m;
+    if (const int span = SpanPx())
+        return D2D1::SizeF(float(span) / PopupScale(bar_), h);
+    return D2D1::SizeF(2 * (m - kAir) + float(cols) * kCell, h);
 }
 
 D2D1_RECT_F TrayPanel::CellRect(size_t i) const
 {
     const size_t cols = size_t(Cols()), row = i / cols;
-    const float pad = Margin() - kAir;
-    return D2D1::RectF(pad + float(i % cols) * kCell, pad + float(row) * kCell, pad + float(i % cols + 1) * kCell, pad + float(row + 1) * kCell);
+    const float pad = Pad(), top = Margin() - kAir;
+    return D2D1::RectF(pad + float(i % cols) * kCell, top + float(row) * kCell, pad + float(i % cols + 1) * kCell, top + float(row + 1) * kCell);
 }
 
 void TrayPanel::Place()
 {
     RECT r = PopupRect(bar_, Size(), PopupAlign::Right);
+    if (const int span = SpanPx()) {
+        // Right-aligned above, then moved left to start under the tray entry; the work area still wins.
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(MonitorFromRect(&bar_, MONITOR_DEFAULTTONEAREST), &mi)) {
+            const LONG gap = LONG(std::lround(kPopupGapDip * PopupScale(bar_)));
+            const LONG left = std::clamp<LONG>(anchor_.left, mi.rcWork.left + gap, std::max<LONG>(mi.rcWork.left + gap, mi.rcWork.right - gap - span));
+            r.left = left, r.right = left + span;
+        }
+    }
     if (surface_.Visible())
         surface_.Move(r, sessionMode_ != SessionMode::None || yieldedTopmost_); // keep open popups/overflow above panel
-    else
+    else {
         surface_.Show(r, true, PopupOrigin(bar_, r, anchor_));
+        Log(L"tray: panel %ld..%ld over tray entry %ld, bar ends %ld, %d columns", r.left, r.right, anchor_.left, bar_.right, Cols());
+    }
 }
 
 void TrayPanel::Open(RECT anchor, RECT bar, HWND previous)
@@ -152,9 +182,9 @@ void TrayPanel::Refresh()
     icons_.clear();
     for (size_t i : tray::StableOrder(oldKeys, freshKeys))
         icons_.push_back(std::move(fresh[i]));
-    // The panel was sized from the list the model had when it opened; the count here is the live one. It is
-    // settled on the first refresh of the session only: a count that changes while the panel is up must not
-    // widen or narrow it under the user. Nothing under the pointer may move either.
+    // The list here is the live one. The width runs from the tray entry to the bar's end, so the count no
+    // longer moves it; the first refresh of the session still settles the columns, and only while nothing
+    // is under the pointer, so a hovered row never moves.
     if (std::exchange(reflowOnRefresh_, false) && hover_.empty() && sessionMode_ == SessionMode::None)
         columns_ = 0, columns_ = Cols();
     if (const auto newHoverIdx = hoverTarget ? FindTargetIndex(icons_, *hoverTarget) : std::nullopt)

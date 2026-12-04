@@ -697,12 +697,12 @@ public sealed partial class MainWindow
         }
     }
 
-    // ---- The tray: its panel over the bar's right end ----
+    // ---- The tray: its panel from the bar's tray entry to the bar's end ----
 
     private sealed class TrayScene : ModuleScene
     {
         private const double Cell = 40, IconSize = 20, Air = (Cell - IconSize) / 2, Split = 14, FooterH = 24;
-        private const int Count = 13, ColsN = 5, RowsN = 3; // TrayPanel::Cols: 13 icons in rows of 5, 5 and 3
+        private const int Count = 13, MinCols = 4, MaxCols = 6, ColsN = 5; // ColsN: when the entry is unknown
         private static readonly string[] Glyphs = ["\uE753", "\uE702", "\uEA18", "\uE88E", "\uE8BD", "\uE7F4"];
         private readonly PanelInk _ink = new();
         private readonly FrameworkElement?[] _items = new FrameworkElement?[Count];
@@ -725,14 +725,23 @@ public sealed partial class MainWindow
         }
 
         private double Margin => Math.Clamp(Radius * 0.65, 14, 22);
-        private Size Panel => new(2 * (Margin - Air) + ColsN * Cell, Margin - Air + RowsN * Cell - Air + 2 * Split + FooterH + Margin);
+        // TrayPanel::SpanPx: as wide as the bar from the tray entry to its end, so the left edge sits
+        // under the entry whatever the icon count; too narrow for four columns, it keeps the columns' width.
+        private double SpanPx => Bar is { TrayX: >= 0 } bar && BarRight > bar.TrayX ? BarRight - bar.TrayX : 0;
+        private bool Spans => SpanPx / S >= MinCols * Cell + 2 * Air;
+        private int Cols => Spans ? Math.Clamp((int)((SpanPx / S - 2 * Air) / Cell), MinCols, MaxCols) : ColsN;
+        private int Rows => Math.Max(1, (Count + Cols - 1) / Cols);
+        private double PanelW => Spans ? SpanPx / S : 2 * (Margin - Air) + ColsN * Cell;
+        private Size Panel => new(PanelW, Margin - Air + Rows * Cell - Air + 2 * Split + FooterH + Margin);
+        private double Pad => (PanelW - Cols * Cell) / 2; // TrayPanel::Pad
         protected override bool IsOpen => M.CurrentSettings.ShowTray;
         protected override Size PopupSize => Panel;
         protected override Vector2 Anchor => new((float)(Bar!.TrayX >= 0 ? Bar.TrayX + Bar.P / 2 : BarRight), (float)PopupBottom);
 
         protected override (GlassTile[] Tiles, object State) Pieces()
         {
-            double left = BarRight - Panel.Width * S, top = PopupBottom - Panel.Height * S;
+            // Left edge on the tray entry (when the bar has one), not a width back from the bar's end.
+            double left = Spans ? Bar!.TrayX : BarRight - Panel.Width * S, top = PopupBottom - Panel.Height * S;
             return (new[] { new GlassTile(left, top, Panel.Width * S, Panel.Height * S, Radius * S) }, new Frame(left, top));
         }
 
@@ -744,7 +753,8 @@ public sealed partial class MainWindow
         {
             var f = (Frame)state;
             PlaceMarks(f.Left, f.Top);
-            double m = Margin, pad = m - Air, w = Panel.Width, h = Panel.Height;
+            double m = Margin, pad = Pad, w = Panel.Width, h = Panel.Height, top = m - Air;
+            int cols = Cols;
             // The icons: the bar's apps (their own icons) between one-colour symbols in the panel's ink.
             var icons = M.LoadedIcons();
             bool moving = false;
@@ -759,7 +769,7 @@ public sealed partial class MainWindow
                 }
                 var item = _items[i]!;
                 if (item is Image image) image.Source = icons[i / 2 % icons.Length];
-                double cx = pad + i % ColsN * Cell + Cell / 2, cy = pad + i / ColsN * Cell + Cell / 2;
+                double cx = pad + i % cols * Cell + Cell / 2, cy = top + i / cols * Cell + Cell / 2;
                 // In one after another (kStageMs 240, kStaggerMs 14), rising 6 DIP.
                 double e = Motion.EaseOut((Now - _opened - 14 * Math.Min(i, 18)) / 240);
                 if (e < 1) moving = true;
