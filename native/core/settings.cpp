@@ -89,6 +89,7 @@ void ReadBarSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"autoWidth", s.autoWidth);
     flag(L"showRunning", s.showRunning);
     num(L"notifyTimeout", s.notifyTimeout);
+    num(L"taskbarAppVolumeStep", s.taskbarAppVolumeStep);
     flag(L"notifyAlways", s.notifyAlways);
     num(L"nearEnter", s.nearEnter);
     num(L"nearLeave", s.nearLeave);
@@ -249,7 +250,7 @@ void NormalizeControlModules(std::vector<std::wstring>& list)
 // at most 16 kept apps.
 void NormalizeMenuBar(std::wstring& style, std::vector<std::wstring>& list, std::vector<PinnedApp>& apps)
 {
-    if (style != L"dark" && style != L"transparent")
+    if (style != L"dark" && style != L"transparent" && style != L"system")
         style = L"light";
     if (apps.size() > 16)
         apps.resize(16);
@@ -407,6 +408,8 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"taskbarRightPrimaryOnly", s.taskbarRightPrimaryOnly);
     flag(L"windowsContextMenu", s.windowsContextMenu);
     flag(L"clickWindowPicker", s.clickWindowPicker);
+    flag(L"taskbarAppVolume", s.taskbarAppVolume);
+    num(L"taskbarAppVolumeStep", s.taskbarAppVolumeStep);
     num(L"notifyTimeout", s.notifyTimeout);
     flag(L"notifyAlways", s.notifyAlways);
     num(L"nearEnter", s.nearEnter);
@@ -510,6 +513,8 @@ void Settings::Clamp()
     c(iconSpacing, 2, 40, d.iconSpacing);
     c(magnify, 1, 2, d.magnify);
     c(notifyTimeout, 3, 30, d.notifyTimeout);
+    c(taskbarAppVolumeStep, 1, 20, d.taskbarAppVolumeStep);
+    taskbarAppVolumeStep = std::round(taskbarAppVolumeStep);
     c(nearEnter, 2, 160, d.nearEnter);
     c(nearLeave, 2, 200, d.nearLeave);
     c(dockDisplayDelay, 100, 2000, d.dockDisplayDelay);
@@ -635,6 +640,7 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
     flag(L"taskbarRightPrimaryOnly", s.taskbarRightPrimaryOnly);
     flag(L"windowsContextMenu", s.windowsContextMenu);
     flag(L"clickWindowPicker", s.clickWindowPicker);
+    flag(L"taskbarAppVolume", s.taskbarAppVolume);
     display(L"notifyPlacement", s.notifyPlacement);
     display(L"startupMode", s.startupMode);
     ReadPinsJson(o, s);

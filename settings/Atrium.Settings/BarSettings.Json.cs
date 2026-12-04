@@ -80,6 +80,8 @@ internal sealed partial class BarSettings
             ["taskbarRightPrimaryOnly"] = TaskbarRightPrimaryOnly,
             ["windowsContextMenu"] = WindowsContextMenu,
             ["clickWindowPicker"] = ClickWindowPicker,
+            ["taskbarAppVolume"] = TaskbarAppVolume,
+            ["taskbarAppVolumeStep"] = TaskbarAppVolumeStep,
             ["notifyTimeout"] = NotifyTimeout,
             ["notifyAlways"] = NotifyAlways,
             ["notifyPlacement"] = NotifyPlacement,
@@ -296,6 +298,8 @@ internal sealed partial class BarSettings
         s.TaskbarRightPrimaryOnly = Flag("taskbarRightPrimaryOnly", f.TaskbarRightPrimaryOnly);
         s.WindowsContextMenu = Flag("windowsContextMenu", f.WindowsContextMenu);
         s.ClickWindowPicker = Flag("clickWindowPicker", f.ClickWindowPicker);
+        s.TaskbarAppVolume = Flag("taskbarAppVolume", f.TaskbarAppVolume);
+        s.TaskbarAppVolumeStep = Math.Round(Math.Clamp(Num("taskbarAppVolumeStep", f.TaskbarAppVolumeStep), 1, 20), MidpointRounding.AwayFromZero);
         string placement = Str("notifyPlacement", f.NotifyPlacement);
         s.NotifyPlacement = NotifyCorners.Contains(placement) ? placement : "dock";
         string textColor = Str("textColor", f.TextColor);
@@ -313,7 +317,7 @@ internal sealed partial class BarSettings
         s.StatusStyle = statusStyle == "icons" ? "icons" : "ring";
         s.MenuBar = Flag("menuBar", f.MenuBar);
         string menuBarStyle = Str("menuBarStyle", f.MenuBarStyle);
-        s.MenuBarStyle = menuBarStyle is "dark" or "transparent" ? menuBarStyle : "light";
+        s.MenuBarStyle = menuBarStyle is "dark" or "transparent" or "system" ? menuBarStyle : "light";
         var menuBarItems = ReadStringArray(o, "menuBarItems", f.MenuBarItems);
         s.MenuBarItems = [.. MenuBarItemIds.Where(menuBarItems.Contains)];
         // Known modules only, each once, in the order given; the night light module that was is dark mode now.

@@ -77,10 +77,10 @@ internal sealed partial class BarSettings
     public string BarEdge { get; set; } = "bottom"; // bottom | top | left | right
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
     public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
-    public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent
+    public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent | system (Windows' light or dark)
     // The menu bar's entries on its right, in this order; kMenuBarItems in native/core/settings.h.
     public static readonly string[] MenuBarItemIds =
-        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "search", "control", "clock"];
+        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "control", "clock"];
     public List<string> MenuBarItems { get; set; } = [.. MenuBarItemIds];
     public const int MaxMenuBarApps = 16;
     public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
@@ -97,6 +97,8 @@ internal sealed partial class BarSettings
     // system's ("run as administrator", "properties").
     public bool WindowsContextMenu { get; set; } = true;
     public bool ClickWindowPicker { get; set; }
+    public bool TaskbarAppVolume { get; set; }
+    public double TaskbarAppVolumeStep { get; set; } = 2;
     public double NotifyTimeout { get; set; } = 6;    // seconds a popup stays
     public bool NotifyAlways { get; set; }            // popups stay until dismissed
     public string NotifyPlacement { get; set; } = "dock"; // dock (default) | topLeft | topRight | bottomLeft | bottomRight
@@ -248,8 +250,8 @@ internal sealed partial class BarSettings
         StartOnLogin == o.StartOnLogin && StartupMode == o.StartupMode && AutoUpdate == o.AutoUpdate &&
         DockDisplayMode == o.DockDisplayMode && DockDisplayDelay == o.DockDisplayDelay && DockDisplay == o.DockDisplay && DesktopDisplay == o.DesktopDisplay &&
         TaskbarApps == o.TaskbarApps && TaskbarRightPrimaryOnly == o.TaskbarRightPrimaryOnly &&
-        WindowsContextMenu == o.WindowsContextMenu && ClickWindowPicker == o.ClickWindowPicker &&
-        NotifyPlacement == o.NotifyPlacement &&
+        WindowsContextMenu == o.WindowsContextMenu && ClickWindowPicker == o.ClickWindowPicker && TaskbarAppVolume == o.TaskbarAppVolume &&
+        TaskbarAppVolumeStep == o.TaskbarAppVolumeStep && NotifyPlacement == o.NotifyPlacement &&
         (Pins == o.Pins || (Pins != null && o.Pins != null && Pins.SequenceEqual(o.Pins)));
 
     public bool SameMaterial(BarSettings o) =>

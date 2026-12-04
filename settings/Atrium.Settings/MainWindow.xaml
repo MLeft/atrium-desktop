@@ -304,6 +304,9 @@
                                                     <CheckBox Content="{x:Bind OptionTitle}" IsChecked="{x:Bind OptionOn, Mode=TwoWay}"
                                                               IsEnabled="{x:Bind IsOn, Mode=OneWay}" Visibility="{x:Bind OptionVisibility}"
                                                               ToolTipService.ToolTip="{x:Bind OptionNote}" MinWidth="0" />
+                                                    <CheckBox Content="{x:Bind Option2Title}" IsChecked="{x:Bind Option2On, Mode=TwoWay}"
+                                                              IsEnabled="{x:Bind IsOn, Mode=OneWay}" Visibility="{x:Bind Option2Visibility}"
+                                                              ToolTipService.ToolTip="{x:Bind Option2Note}" MinWidth="0" />
                                                     <ToggleSwitch Style="{StaticResource SwitchStyle}" IsOn="{x:Bind IsOn, Mode=TwoWay}"
                                                                   AutomationProperties.Name="{x:Bind Title, Mode=OneWay}" />
                                                 </StackPanel>
@@ -311,14 +314,6 @@
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
-                            </Border>
-                            <Border Style="{StaticResource GroupStyle}" Margin="0,10,0,0">
-                                <local:ToggleTile x:Name="WeChatReadDbSwitch"
-                                                  Title="Read WeChat local database (experimental)"
-                                                  SwitchName="Read WeChat local database"
-                                                  Toggled="OnWeChatReadDbToggled"
-                                                  Flat="True"
-                                                  Note="Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default." />
                             </Border>
                         </StackPanel>
                     </StackPanel>
@@ -572,6 +567,12 @@
                                 <TextBlock Text="Show on the bar" Style="{StaticResource SectionStyle}" />
                                 <local:ToggleTile x:Name="RunningSwitch" Title="Running apps" SwitchName="Show running apps" Toggled="OnRunningToggled"
                                                   Flat="True" Note="After pinned apps, other running apps appear with a small dot below." />
+                                <local:ToggleTile x:Name="TaskbarAppVolumeSwitch" Title="Per-app volume on the taskbar"
+                                                  SwitchName="Per-app volume on the taskbar" Toggled="OnTaskbarAppVolumeToggled" Flat="True"
+                                                  Note="Scroll on an app icon to change its volume; Ctrl+click mutes it." />
+                                <StackPanel x:Name="TaskbarAppVolumeOptions" Visibility="Collapsed">
+                                    <StackPanel x:Name="TaskbarAppVolumeRows" />
+                                </StackPanel>
                                 <local:ToggleTile x:Name="ClickWindowPickerSwitch" Title="Click opens window picker"
                                                   SwitchName="Click opens window picker" Toggled="OnClickWindowPickerToggled" Flat="True"
                                                   Note="Left-clicking a multi-window app icon opens its window previews instead of cycling through windows." />
