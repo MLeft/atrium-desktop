@@ -1,6 +1,6 @@
 # Atrium 本地开发日志（DEVLOG）
 
-个人主分支 `master` 的开发记录，用于 Agent 会话上下文被压缩或丢失后快速恢复现场。
+个人开发分支 `local` 的开发记录（2026-12-04 由 `master` 更名），用于 Agent 会话上下文被压缩或丢失后快速恢复现场。
 
 约定：
 
@@ -8,7 +8,37 @@
 - 上游同步必须写明合并区间（`<old>..<new>`）与提交数。
 - 只记录事实与结论，不搬运大段代码；文件用仓库相对路径。
 - 每条至少覆盖：做了什么、上游新增了什么、冲突如何解决、经验教训、待办。
-- **本文件对外可见**（随 `master` 推到个人 fork），写法遵守 `.qoder/rules/privacy-redaction.md`：不写绝对路径、具体应用名与可执行文件路径、`identity`/PID、硬件型号、精确 OS 构建号与账号信息；但错误码、状态位、时序与耗时照旧保留。
+- **本文件对外可见**（随 `local` 推到个人 fork），写法遵守 `.qoder/rules/privacy-redaction.md`：不写绝对路径、具体应用名与可执行文件路径、`identity`/PID、硬件型号、精确 OS 构建号与账号信息；但错误码、状态位、时序与耗时照旧保留。
+
+---
+
+## 2026-12-04 · 个人开发分支 master → local（同名推送 origin）
+
+- 背景：统一 fork 二开约定——个人开发分支固定命名为 `local`，不再占用 `master`/`main` 这类易与上游镜像混淆的名字；本仓库因历史原因一直用 `master`，本次迁移。
+- 做法：`git branch -m master local`（工作区未提交改动原样保留）→ `git push -u origin local`；校验 `HEAD` 与 `origin/local` 均为 `0d8a0dd`。
+- 现状：`local` 跟踪 `origin/local`；`main` 仍只跟踪 `upstream/main`（只快进）；`origin/master` 经用户确认后已删除（`git push origin --delete master`），删除前已校验它是 `local` 的祖先（`local..origin/master` 为 0 个提交），无历史丢失。
+- 同步更新：`.qoder/rules/branch-strategy.md`、`.qoder/rules/privacy-redaction.md`、`.qoder/skills/atrium-local-build-install/SKILL.md` 中所有 `master` 引用改为 `local`（`.qoder/` 已在 `.git/info/exclude`，不随仓库分发）。
+- 注意：`.github/workflows/build.yml` 只在 `main` 上触发，推 `local` 不会跑 CI，合入上游后仍需本地构建验证。
+- 经验：分支改名用 `git branch -m` 不会动工作区与未提交改动；推新分支后必须 `git push -u origin local` 重建跟踪关系，否则旧跟踪仍指向 `origin/master`，后续 `git push` 会被全局 pre-push 钩子的同名推送校验拦住。
+- 收尾：删除远端 `master` 后 `git fetch origin --prune`；远端只剩 `main`、`local` 与历史 PR 分支。
+
+---
+
+## 2026-12-02 · 托盘面板改为“从托盘入口铺到 bar 右端”；跟进 PR #280 评审
+
+### 1. 面板左缘改为锚定托盘入口（`master`，未提交）
+
+- 现象：20 个图标时面板 5 栏，左缘仍不在托盘入口 `^` 上方；用户再次反馈“还是不对齐”。
+- 根因：`TrayPanel::Place()` 一直用 `PopupRect(bar_, Size(), PopupAlign::Right)`，右缘钉在 bar 右端、左缘由列宽倒推；只有列数刚好填满“托盘入口左缘 → bar 右端”那段时才看起来对齐（本机约 6 栏）。
+- 改动：新增 `SpanPx()`（托盘入口左缘到 bar 右端的物理像素）与 `Pad()`；面板宽度直接取这一段，列数由这段宽度反算（4~6），左右余量由 `Pad()` 吸收；侧边栏、拿不到入口或窄于 4 栏时退回原行为。设置中心托盘预览 `TrayScene` 同步同一规则。`Open()` 增加一行几何日志。
+- 验证：`build.ps1 -Ninja` 通过，`SettingsChecks` 119 keys(4-way)/732 差分/18 sliders 通过；promote 到 `release` 并重启，日志 `render: started` 正常。
+
+### 2. PR #280 评审意见：重排限定在会话首次刷新
+
+- 作者意见：`Refresh()` 每次模型更新都重算 `columns_`，面板打开期间图标增减会让面板在用户手下变宽变窄，违反 `columns_` “一次会话内固定”的约定；要求用 `reflowOnRefresh_` + `std::exchange` 限定到首次刷新，并更新头文件注释。
+- 处理：分支 `fix/tray-panel-columns` 上提交 `78e3e37`（`Open()` 置位、`Refresh()` 用 `std::exchange` 消费、注释改为 settled at the first refresh），已同名推送 `origin/fix/tray-panel-columns` 并在 PR 留言；`master` 同步采用同样的守卫形式，方便以后与上游重合。
+- 验证：在 `.qoder/worktrees/pr280` 工作树（不动 `master` 未提交改动）冷构建 `build.ps1 -Ninja` 通过（`dist ready`，EXIT=0）。
+- 待办：等作者复核；若要压成单个提交需改写 `22d1100` 并强推，须先征得同意。
 
 ---
 
