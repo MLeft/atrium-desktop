@@ -123,7 +123,15 @@ Require(!dragMergeOff.StageDragMerge && !BarSettings.FromJson(dragMergeOff.ToJso
         !BarSettings.FromJson([], dragMergeOff).StageDragMerge &&
         !BarSettings.FromJson(JsonNode.Parse("""{"stageDragMerge":"bad"}""")!.AsObject(), dragMergeOff).StageDragMerge &&
         !new BarSettings().SameAs(dragMergeOff),
-    "Turning Stage Manager drag merge off must survive round trips, partial updates, malformed values and mark settings dirty.");
+    "Stage Manager drag-to-group off survives round trips, partial updates, and malformed values.");
+var pauseDuringGamesOn = BarSettings.FromJson(JsonNode.Parse("""{"pauseDuringGames":true}""")!.AsObject(), new());
+Require(!new BarSettings().PauseDuringGames && !BarSettings.FromJson([], new()).PauseDuringGames &&
+        pauseDuringGamesOn.PauseDuringGames &&
+        BarSettings.FromJson(pauseDuringGamesOn.ToJson(), new()).PauseDuringGames &&
+        BarSettings.FromJson([], pauseDuringGamesOn).PauseDuringGames &&
+        BarSettings.FromJson(JsonNode.Parse("""{"pauseDuringGames":"bad"}""")!.AsObject(), pauseDuringGamesOn).PauseDuringGames &&
+        !new BarSettings().SameAs(pauseDuringGamesOn),
+    "PauseDuringGames defaults off and survives round trips, partial updates, malformed values, and dirty comparison.");
 var wechatDbOn = BarSettings.FromJson(JsonNode.Parse("""{"wechatReadDb":true}""")!.AsObject(), new());
 Require(!new BarSettings().WeChatReadDb && !BarSettings.FromJson([], new()).WeChatReadDb && wechatDbOn.WeChatReadDb &&
         BarSettings.FromJson(wechatDbOn.ToJson(), new()).WeChatReadDb && !new BarSettings().SameAs(wechatDbOn) &&
@@ -152,6 +160,19 @@ Require(!new BarSettings().ShowDesktop && BarSettings.FromJson(JsonNode.Parse(""
     !new BarSettings().SameAs(BarSettings.FromJson(JsonNode.Parse("""{"showDesktop":true}""")!.AsObject(), new())),
     "The Show Desktop slot is off by default and turning it on is saved.");
 Require(new BarSettings().TrayHost && BarSettings.FromJson([], new()).TrayHost, "Atrium hosts the tray icons unless turned off.");
+{
+    const string ManualLocJson = """
+        {"widgetLocationMode":"manual","widgetLocationCountry":"Japan","widgetLocationRegion":"Tokyo","widgetLocationCity":"Tokyo",
+        "widgetLocationCoords":"35.6762,139.6503","widgetLocationTimezone":"Tokyo Standard Time"}
+        """;
+    var locManual = BarSettings.FromJson(JsonNode.Parse(ManualLocJson)!.AsObject(), new());
+    Require(new BarSettings().WidgetLocationMode == "auto" && locManual.WidgetLocationMode == "manual" &&
+            locManual.WidgetLocationCity == "Tokyo" && locManual.WidgetLocationCoords == "35.6762,139.6503" &&
+            locManual.WidgetLocationTimezone == "Tokyo Standard Time" &&
+            BarSettings.FromJson(locManual.ToJson(), new()).SameAs(locManual) && !new BarSettings().SameAs(locManual) &&
+            BarSettings.FromJson(JsonNode.Parse("""{"widgetLocationMode":"__bad__"}""")!.AsObject(), locManual).WidgetLocationMode == "auto",
+        "Widget location settings default to auto, survive round trips, mark settings dirty, and clamp invalid modes.");
+}
 {
     var old = BarSettings.FromJson([], new());
     var chosen = BarSettings.FromJson(
@@ -272,6 +293,27 @@ Require(parsed.NotifyAlways && parsed.NotifyTimeout == 15 && BarSettings.FromJso
 var displays = DesktopDisplay.Read();
 Require(displays.Count > 0 && displays.Any(d => d.Primary), "Connected displays and system primary must be discoverable.");
 Require(displays.All(d => d.Id.Length > 0 && d.Scale > 0 && d.Width > 0 && d.WorkWidth > 0), "Display IDs, geometry and scale must be valid.");
+{
+    DesktopDisplay fhd = new("d1", "FHD", "", true, 0, 0, 1920, 1080, 1920, 1040, 1.0);
+    DesktopDisplay qhd125 = new("d2", "QHD", "", false, 1920, 0, 2560, 1440, 2560, 1400, 1.25);
+    DesktopDisplay uw5k = new("d3", "UW", "", false, 0, 0, 5120, 1440, 5120, 1400, 1.0);
+    DesktopDisplay huge = new("d4", "Huge", "", false, 0, 0, 9000, 2000, 9000, 1960, 1.0);
+    Require(DesktopDisplay.ComputeDisplayWidthLimit([fhd], "follow", "", "bottom") == 1920,
+        "1080p @ 100% horizontal display width limit must be 1920.");
+    Require(DesktopDisplay.ComputeDisplayWidthLimit([qhd125], "follow", "", "bottom") == 2040,
+        "2560px @ 125% (2048 DIP) must step down to 2040.");
+    Require(DesktopDisplay.ComputeDisplayWidthLimit([fhd], "follow", "", "left") == 1040,
+        "Vertical dock must use work height (1040) on 1080p @ 100%.");
+    Require(DesktopDisplay.ComputeDisplayWidthLimit([fhd, qhd125], "primary", "d2", "bottom") == 1920 &&
+            DesktopDisplay.ComputeDisplayWidthLimit([fhd, qhd125], "fixed", "d2", "bottom") == 2040 &&
+            DesktopDisplay.ComputeDisplayWidthLimit([fhd, qhd125], "fixed", "missing", "bottom") == 1920 &&
+            DesktopDisplay.ComputeDisplayWidthLimit([fhd, uw5k], "all", "", "bottom") == 5120 &&
+            DesktopDisplay.ComputeDisplayWidthLimit([fhd, qhd125], "follow", "", "bottom") == 2040,
+        "Display width limit must respect fixed, primary, all, and follow display modes.");
+    Require(DesktopDisplay.ComputeDisplayWidthLimit([], "follow", "", "bottom") == 4000 &&
+            DesktopDisplay.ComputeDisplayWidthLimit([huge], "follow", "", "bottom") == 8000,
+        "Empty display list falls back to 4000 and extreme spans clamp to 8000.");
+}
 var shortcutPin = new PinnedApp("Browser", @"C:\Links\Browser.lnk", "", "");
 Require(!shortcutPin.AllowsMultipleWindows() && shortcutPin.AllowsMultipleWindows(@"C:\Program Files\chrome.exe"),
     "PinnedApp multiple-window default must use the resolved target path without shell I/O.");

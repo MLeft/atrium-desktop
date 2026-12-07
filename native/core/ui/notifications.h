@@ -9,6 +9,7 @@
 
 #include "bar_edge.h"
 #include "notice.h"
+#include "shell/messengers.h"
 #include "ui/surface.h"
 
 #include <windows.h>
@@ -36,12 +37,14 @@ public:
     // True while Do Not Disturb is on only to hide the system's banners
     // (Atrium's setting): the cards still pop up then.
     std::function<bool()> quietIsOurs;
+    std::function<void()> onUpdatePopupShown;
 
-    void Post(Notice n, bool silent = false);
+    bool Post(Notice n, bool silent = false);
     void ClearPreparedUpdate();
     void PanelsChanged(); // a panel opened: the cards on screen step aside
     void ToggleCenter(bool expand = false);
     bool CenterVisible() const { return center_.surface && center_.surface->Visible(); }
+    void DismissPopup();
     void Clear();
     void SetOptions(double timeoutSeconds, bool hideBody, const std::wstring& placement, bool notifyFullscreen = false, bool notifyAlways = false);
     void SetDoNotDisturb(bool on);
@@ -49,6 +52,7 @@ public:
     // Corner radius (DIP), the bar's; the cards are concentric with it.
     void SetRadius(float dip);
     int Unread() const;
+    bool MarkMessengerRead(Messenger m, DWORD pid = 0);
 
 private:
     enum class Mode { Popup, Center };
@@ -134,6 +138,7 @@ private:
     void ApplyAlways(bool notifyAlways);
     void ArmPopupTimer();
     void OnPopupTimer();
+    void OnPopupPresented();
     bool ShowControls(Mode mode) const;
     bool CanCollapse(Mode mode, bool column) const;
     size_t LiveCount(Mode mode, size_t shownCount) const;
@@ -157,6 +162,9 @@ private:
     bool corner_ = false, left_ = false, bottom_ = false; // notifyPlacement: a corner of the main screen
     BarEdge barEdge_ = BarEdge::Bottom;
     ULONGLONG centerClosed_ = 0;
+    uint64_t updateNoticeGen_ = 0;
+    uint64_t pendingPresentedUpdateGen_ = 0;
+    uint64_t acknowledgedUpdateGen_ = 0;
     float radius_ = 20;
     std::map<uint64_t, double> leaving_; // closing cards: ClockMs() when closed
     // Expanding the popup's stack: the cards move over to the list where

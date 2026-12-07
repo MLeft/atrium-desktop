@@ -43,20 +43,24 @@ struct PendingClose {
 
 struct TaskModel::Impl {
     static constexpr UINT_PTR kCloseFallbackTimerId = 0xA703;
+    static constexpr UINT_PTR kReidentifyTimerId = 0xA704;
 
     HWND ui = nullptr;
     std::function<void()> onChanged;
     std::function<bool(const std::wstring&)> openExisting;
     std::function<void(HWND)> onFlash;
+    std::function<void(HWND)> onForeground;
     bool comOwned = false;
     UINT shellHookMsg = 0, readyMsg = 0, restoreMsg = 0;
     std::vector<HWINEVENTHOOK> hooks;
-    bool shellHooked = false, timerArmed = false, restoreTimerArmed = false, closeTimerArmed = false, dirty = true, notify = false, showRunning = true;
+    bool shellHooked = false, timerArmed = false, restoreTimerArmed = false, closeTimerArmed = false, reidentifyTimerArmed = false, dirty = true,
+         notify = false, showRunning = true;
 
     // UI-thread state.
     std::vector<detail::TaskPin> pins;
     std::unordered_map<std::wstring, size_t> pinByKey, pinByTarget;
     std::unordered_map<HWND, detail::TaskWinInfo> infos; // identity cache per window
+    std::unordered_map<HWND, TaskReidentifyPolicy> reidentify;
     std::unordered_map<HWND, uint64_t> lastActive;       // activation sequence number
     std::unordered_set<HWND> attention;
     uint64_t seq = 0;

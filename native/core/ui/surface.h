@@ -175,7 +175,8 @@ public:
     // A press on the shadow margin, outside the content, or Alt+F4: the owner
     // closes (none: Alt+F4 does nothing, as on a widget).
     std::function<void()> onDismiss;
-    std::function<void()> onReady;  // the glass is on screen (or the plain panel stands in)
+    std::function<void()> onReady;     // the glass is on screen (or the plain panel stands in)
+    std::function<void()> onPresented; // swap chain Present() succeeded for the painted frame
 
     // The bar draws the glass layers; development screenshots keep popups capturable.
     static void SetGlassHost(GlassHost* host);
@@ -188,8 +189,10 @@ public:
 
     // Shows the content at `rect` (screen px), popping out of `anchor` (a
     // screen point); activatable surfaces take the foreground.
-    void Show(RECT rect, bool activate, POINT anchor, bool pop = true); // pop: false appears in place (a hand-over from another popup)
+    void Show(RECT rect, bool activate, POINT anchor, bool pop = true,
+              bool raiseTopmost = true); // pop: false appears in place (a hand-over from another popup)
     void Move(RECT rect, bool keepZOrder = false);
+    void RaiseTopmost();
     // Only `dip` (content coordinates) and the shadow margin round it are on screen and take
     // clicks, which elsewhere reach the windows below; an empty rectangle: the whole window. A
     // popup whose pieces change size inside a window that does not (the start menu).
@@ -267,6 +270,7 @@ private:
     bool glassPending_ = false; // published since the last content frame
     bool presentPending_ = false; // one content buffer awaiting its glass; input stays responsive
     bool painting_ = false;       // inside PaintFrame: a paint callback's message may ask for another
+    bool applyingPlacement_ = false; // guard against synchronous WM_DPICHANGED re-entrancy inside SetWindowPos
     std::optional<RECT> nextResize_;
     bool releaseResize_ = false;
     unsigned presentGen_ = 0;

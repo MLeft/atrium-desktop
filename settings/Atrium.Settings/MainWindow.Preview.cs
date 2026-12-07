@@ -47,7 +47,7 @@ public sealed partial class MainWindow
         _readout[1].Note.Text = s.CornerRadius > r ? Loc.F("Set to {0:0}, at most half the height", s.CornerRadius)
             : capsule ? Loc.T("G3 continuous capsule outline") : Loc.T("G3 continuous corners");
         _readout[2].Value.Text = s.AutoWidth ? Loc.T("Auto") : $"{s.Width:0} px";
-        _readout[2].Note.Text = s.AutoWidth ? Loc.F("Up to {0:0} px", s.Width) : Loc.T("Fixed width");
+        _readout[2].Note.Text = s.AutoWidth ? Loc.T("Adapts to display width") : Loc.T("Fixed width");
         _readout[3].Value.Text = capsule ? Loc.T("Capsule") : r < 1 ? Loc.T("Square") : Loc.T("Rounded rectangle");
         _readout[3].Note.Text = Loc.F("{0:0} px from the screen edge", s.Margin);
     }
@@ -419,6 +419,7 @@ public sealed partial class MainWindow
         public long Stamp;
         public string Material = "";
         public string Cities = "";
+        public string LocationKey = "";
     }
 
     private readonly List<MapCard> _mapCards = [];
@@ -467,10 +468,15 @@ public sealed partial class MainWindow
             long stamp = WidgetFaces.Stamp(kind);
             string material = CurrentSettings.WidgetMaterial;
             string cityList = string.Join("|", cities);
-            if (added || moved.Contains(card) || card.Dark != dark || card.Stamp != stamp || card.Material != material || card.Cities != cityList)
+            string locationKey =
+                $"{CurrentSettings.WidgetLocationMode}|{CurrentSettings.WidgetLocationCountry}|{CurrentSettings.WidgetLocationRegion}|" +
+                $"{CurrentSettings.WidgetLocationCity}|{CurrentSettings.WidgetLocationCoords}|{CurrentSettings.WidgetLocationTimezone}";
+            if (added || moved.Contains(card) || card.Dark != dark || card.Stamp != stamp || card.Material != material ||
+                card.Cities != cityList || card.LocationKey != locationKey)
             {
-                card.Face.Child = WidgetFaces.Face(kind, size, dark, PhotoBrush(), material, cities);
+                card.Face.Child = WidgetFaces.Face(kind, size, dark, PhotoBrush(), material, cities, CurrentSettings);
                 card.Cities = cityList;
+                card.LocationKey = locationKey;
                 ContinuousCorners.Install(card.Face);
                 card.Dark = dark;
                 card.Stamp = stamp;

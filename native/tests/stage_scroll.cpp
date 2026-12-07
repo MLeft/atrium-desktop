@@ -231,6 +231,8 @@ TEST(StageScrollTest, ParkAndAdoptDecisions)
         << "parked, hidden, iconic, off-monitor, transient, and fullscreen windows do not park";
     EXPECT_FALSE(ShouldParkStageWindow(false, true, false, true, false, true, true))
         << "parked, hidden, iconic, off-monitor, transient, and fullscreen windows do not park";
+    EXPECT_FALSE(ShouldParkStageWindow(false, true, false, true, false, false, true, true))
+        << "auxiliary updater/installer/dialog windows are never parked (#330)";
 
     // Adopt / wait / drop decisions for stage windows.
     EXPECT_EQ(DecideStageAdopt(false, true, false, true, false, false), StageAdoptAction::Up) << "visible non-iconic on monitor stays up";
@@ -268,6 +270,64 @@ TEST(StageScrollTest, PictureScheduleAndBackoff)
     EXPECT_TRUE(ShouldTakeStagePicture(true, false, 0, 2000, 20000)) << "steady refresh away from buttons is 20 s";
     EXPECT_FALSE(ShouldTakeStagePicture(true, true, 0, 2000, 1499)) << "steady refresh on buttons is 1500 ms";
     EXPECT_TRUE(ShouldTakeStagePicture(true, true, 0, 2000, 1500)) << "steady refresh on buttons is 1500 ms";
+}
+
+TEST(StageScrollTest, ReplacePreservesMultiWindowGroup)
+{
+    using Set = std::vector<std::wstring>;
+
+    // 1. Switching from a 2-window active group {A, B} to {C} keeps {A, B} together as one group.
+    Set stage = {L"a.exe|1", L"b.exe|2"};
+    std::vector<Set> recent = {{L"c.exe|3"}, {L"d.exe|4"}};
+    auto added = StageApplyReplacedGroups(recent, stage, {L"c.exe|3"}, {L"a.exe|1", L"b.exe|2"}, {});
+    EXPECT_EQ(added, (std::vector<Set>{{L"a.exe|1", L"b.exe|2"}})) << "parked stage group stays unified";
+    EXPECT_EQ(stage, (Set{L"c.exe|3"})) << "target group takes the stage";
+    EXPECT_EQ(recent, (std::vector<Set>{{L"a.exe|1", L"b.exe|2"}, {L"d.exe|4"}})) << "prior 2-window group moves to front of strip intact";
+
+    // 2. Switching to the desktop keeps {A, B} together in recent.
+    stage = {L"a.exe|1", L"b.exe|2"};
+    recent = {{L"d.exe|4"}};
+    added = StageApplyReplacedGroups(recent, stage, {}, {L"b.exe|2", L"a.exe|1"}, {});
+    EXPECT_EQ(added, (std::vector<Set>{{L"b.exe|2", L"a.exe|1"}})) << "desktop switch keeps active multi-window group together";
+    EXPECT_TRUE(stage.empty()) << "desktop switch clears stage";
+    EXPECT_EQ(recent, (std::vector<Set>{{L"b.exe|2", L"a.exe|1"}, {L"d.exe|4"}})) << "unified group sits at front of strip";
+
+    // 3. Dragging one window A out of a 3-window group {A, B, C} onto {D} keeps {B, C} together.
+    stage = {L"b.exe|2", L"c.exe|3"};
+    recent = {{L"d.exe|4"}};
+    added = StageApplyReplacedGroups(recent, stage, {L"d.exe|4", L"a.exe|1"}, {L"b.exe|2", L"c.exe|3"}, {});
+    EXPECT_EQ(added, (std::vector<Set>{{L"b.exe|2", L"c.exe|3"}})) << "remaining stage windows stay grouped when one is dragged away";
+    EXPECT_EQ(stage, (Set{L"d.exe|4", L"a.exe|1"})) << "merged target becomes active stage";
+    EXPECT_EQ(recent, (std::vector<Set>{{L"b.exe|2", L"c.exe|3"}})) << "remaining {B, C} forms one strip card";
+
+    // 4. Stray non-stage visible windows park on individual cards behind the unified stage group.
+    stage = {L"a.exe|1", L"b.exe|2"};
+    recent = {{L"c.exe|3"}, {L"x.exe|10"}};
+    added = StageApplyReplacedGroups(recent, stage, {L"c.exe|3"}, {L"a.exe|1", L"b.exe|2"}, {L"x.exe|10", L"y.exe|11"});
+    EXPECT_EQ(added, (std::vector<Set>{{L"a.exe|1", L"b.exe|2"}, {L"x.exe|10"}, {L"y.exe|11"}}))
+        << "stray non-stage windows do not merge into stage group or each other";
+    EXPECT_EQ(recent, (std::vector<Set>{{L"a.exe|1", L"b.exe|2"}, {L"x.exe|10"}, {L"y.exe|11"}}))
+        << "prior stage group leads followed by individual non-stage cards";
+
+    // 5. Initial Stage Manager activation with no prior stage group parks each non-stage window alone.
+    stage.clear();
+    recent.clear();
+    added = StageApplyReplacedGroups(recent, stage, {L"a.exe|1"}, {}, {L"b.exe|2", L"c.exe|3"});
+    EXPECT_EQ(added, (std::vector<Set>{{L"b.exe|2"}, {L"c.exe|3"}})) << "initial activation keeps each non-stage window separate";
+    EXPECT_EQ(stage, (Set{L"a.exe|1"})) << "foreground window takes the stage";
+    EXPECT_EQ(recent, (std::vector<Set>{{L"b.exe|2"}, {L"c.exe|3"}})) << "each background app gets its own strip card";
+}
+
+TEST(StageScrollTest, NarrowUpdaterStemExemption)
+{
+    EXPECT_TRUE(IsStageUpdaterStem(L"updater"));
+    EXPECT_TRUE(IsStageUpdaterStem(L"autoupdate"));
+    EXPECT_TRUE(IsStageUpdaterStem(L"chrome_updater"));
+    EXPECT_TRUE(IsStageUpdaterStem(L"myapp-update"));
+    EXPECT_FALSE(IsStageUpdaterStem(L"servicebusexplorer"));
+    EXPECT_FALSE(IsStageUpdaterStem(L"helper")) << "ordinary helper apps stay managed by Stage Manager";
+    EXPECT_FALSE(IsStageUpdaterStem(L"setup")) << "generic setup substring alone does not bypass Stage Manager";
+    EXPECT_FALSE(IsStageUpdaterStem(L"notepad"));
 }
 
 } // namespace

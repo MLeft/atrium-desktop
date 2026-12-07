@@ -170,6 +170,12 @@ struct Settings {
     // The widgets' material: glass (the bar's, its ink adapting) | dusk (the glass dimmed, white ink;
     // macOS's dimmed desktop widgets) | color (their own opaque faces, as macOS's full-colour widgets).
     std::wstring widgetMaterial = L"glass";
+    std::wstring widgetLocationMode = L"auto"; // auto (Windows location) | manual (selected city)
+    std::wstring widgetLocationCountry;
+    std::wstring widgetLocationRegion;
+    std::wstring widgetLocationCity;
+    std::wstring widgetLocationCoords;   // "lat,lon"
+    std::wstring widgetLocationTimezone; // Windows TimeZoneKeyName (e.g. "China Standard Time")
     // Windows' own shell (shell/system_chrome.h): put back when turned off or on exit.
     bool hideTaskbar = true;         // the system taskbar is hidden while Atrium runs (a new installation's default)
     bool hideTaskbarKeepWindow = false; // hidden by an empty window region, the window kept visible (floating tools, #153)
@@ -181,6 +187,7 @@ struct Settings {
     bool winNumbers = false;         // Win + 1..9, 0 open the bar's apps
     bool trayHost = true;            // Atrium receives the apps' tray icons itself (shell/tray_host.h)
     bool remoteVisible = false;      // remote-control apps see Atrium; the glass shows the wallpaper
+    bool pauseDuringGames = false;   // suspend Atrium while a game runs; resume when it exits
     bool startOnLogin = true;        // independent of starting/stopping the current session
     std::wstring startupMode = L"run"; // run (HKCU Run entry) | task (Task Scheduler logon task)
     bool autoUpdate = true;          // check GitHub releases on startup and periodically

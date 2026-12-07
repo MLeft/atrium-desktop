@@ -27,6 +27,17 @@ namespace atrium {
 
 struct WidgetStackPlan;
 
+struct WidgetLocationConfig {
+    bool manual = false;
+    std::wstring country;
+    std::wstring region;
+    std::wstring city;
+    std::wstring coords;
+    std::wstring timezone;
+
+    bool operator==(const WidgetLocationConfig&) const = default;
+};
+
 class DesktopWidgets {
 public:
     explicit DesktopWidgets(HINSTANCE instance);
@@ -43,6 +54,7 @@ public:
     // The bar's monitor: the widgets live in its work area, where its capture gives them glass.
     void SetMonitor(HMONITOR monitor, bool refresh = false);
     void SetMaterial(WidgetMaterial material);
+    void SetLocation(const WidgetLocationConfig& location);
     // A language change: the weather's labels are fetched, so fetch them again and repaint.
     void ReloadLanguage();
     // Adds a widget in the first free place; false when there is no room.
@@ -63,6 +75,8 @@ private:
     void BlinkCaret();
     void OnPhotoReady(LPARAM lp);
     void InvalidateKind(WidgetKind kind);
+    SYSTEMTIME ResolveWidgetClockTime() const;
+    std::wstring ResolveWidgetCity() const;
     void Build();
     void Clear();
     void Load();
@@ -87,6 +101,7 @@ private:
     bool Fits(int col, int row, WidgetSize size, const Widget* except) const; // on the grid, over no widget but `except`
     bool FreeCellNear(float col, float row, WidgetSize size, const Widget* except, int& outCol, int& outRow) const;
     void Place(Widget& w, bool glide);
+    void RefitToGrid(bool glide);
     void Glide();
     void PinSentinelBottom();
     void ParkTopmostFloor();
@@ -157,10 +172,8 @@ private:
     BarEdge barEdge_ = BarEdge::Bottom;
     HMONITOR monitor_ = nullptr;
     std::vector<std::unique_ptr<Widget>> widgets_;
-    // Saved widgets this screen has no room for (JSON): kept in the layout
-    // file, with their notes, until a larger screen shows them again.
-    std::vector<std::wstring> unplaced_;
     WidgetWorld world_;
+    WidgetLocationConfig location_;
     WidgetMaterial material_ = WidgetMaterial::Glass;
     std::unique_ptr<WeatherSource> weather_;
     std::unique_ptr<BluetoothBatteries> bluetooth_;

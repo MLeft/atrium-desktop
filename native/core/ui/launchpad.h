@@ -35,6 +35,9 @@ namespace atrium {
 class Launchpad {
 public:
     Launchpad(HINSTANCE instance, AppCatalog& catalog);
+    ~Launchpad();
+    Launchpad(const Launchpad&) = delete;
+    Launchpad& operator=(const Launchpad&) = delete;
 
     // work: the display's work area (screen px), the window centred in it; previous: the window to
     // give the focus back to when closed without launching.
@@ -63,6 +66,7 @@ public:
 private:
     static constexpr UINT_PTR kCloseTimer = 0x4C50, kCaretTimer = 0x4C51, kDragTimer = 0x4C53;
     static constexpr UINT kOutsideClickMsg = WM_APP + 0x4C; // a button pressed anywhere (KeyboardHook's mouse watcher)
+    static constexpr UINT kAddAppMsg = WM_APP + 0x4D;       // opens File Explorer picker for portable/custom apps
     static constexpr const wchar_t* kAllCategoryId = L"#all";
     static constexpr const wchar_t* kExternalPick = L"#pick"; // pickCategory_ while Pick() chooses
     static constexpr int kSearch = -1, kCatAdd = -500, kCatBase = -501, kCatEditBox = -600, kAddApps = -700, kPickCancel = -701, kPickDone = -702;
@@ -160,7 +164,12 @@ private:
     // Adding apps to a category, as a phone's multi-select: All is shown, a press ticks an app (its folders
     // open as usual), Done makes the ticked apps the category's own; Cancel or Esc leaves it as it was.
     bool Picking() const { return !pickCategory_.empty(); }
-    bool ShowsAddTile() const; // the "Add apps" tile after a category's apps
+    bool ShowsAddTile() const; // the "Add apps" tile in All / a category's apps
+    void PostAddCustomAppDialog();
+    std::vector<std::wstring> BrowseCustomAppPaths(bool& foreignForeground);
+    void CommitCustomApps(const std::vector<std::wstring>& selectedPaths);
+    void AddCustomAppFromExplorer();
+    bool DialogOpen() const { return dialogState_ && *dialogState_; }
     void StartPicking();
     void FinishPicking(bool commit);
     void FinishExternalPick(bool commit);
@@ -262,6 +271,8 @@ private:
     bool tracking_ = false;
     int mouseWatcherToken_ = 0;
     bool menuOpen_ = false; // an app's menu is up: the focus going to it does not close Launchpad
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    std::shared_ptr<bool> dialogState_ = std::make_shared<bool>(false); // Explorer file picker is up: keep Launchpad open while user browses
     bool stale_ = false;    // the catalog changed while an app was lifted
     HWND previous_ = nullptr;
     double openedMs_ = 0, closedMs_ = 0, lastPaint_ = 0;

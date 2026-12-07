@@ -53,7 +53,7 @@ public sealed partial class MainWindow : Window, IDisposable
             s => s.IconSize, (s, v) => s.IconSize = v, false),
         new("dock", Loc.T("Icon spacing"), 2, 40, 1, "px",
             s => s.IconSpacing, (s, v) => s.IconSpacing = v, false),
-        new("width", Loc.T("Maximum width"), 300, 2400, 10, "px",
+        new("width", Loc.T("Fixed width"), 300, 4000, 10, "px",
             s => s.Width, (s, v) => s.Width = v, false),
         new("dock", Loc.T("Edge spacing"), 0, 200, 1, "px",
             s => s.Margin, (s, v) => s.Margin = v, false),
@@ -80,6 +80,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private readonly CoreClient _client = new();
     private readonly SettingsSession _session = new();
     private readonly List<(SliderDef Def, SliderTile Tile)> _rows = [];
+    private SliderTile? _widthTile;
     private readonly List<(uint Rgb, Button Button, FrameworkElement Ring)> _tintButtons = [];
     private bool _loading;
     private bool _previewBusy, _previewPending;
@@ -113,6 +114,7 @@ public sealed partial class MainWindow : Window, IDisposable
         });
         BindPages();
         Title = App.WindowTitle;
+        RootGrid.Language = Loc.Tag;
         Loc.Localize(RootGrid);
         // The inspector lives in its own ScrollViewer; localize it directly as
         // well, and again when a page (re)appears below.
@@ -239,6 +241,7 @@ public sealed partial class MainWindow : Window, IDisposable
                 Changed();
             },
             () => { Changed(); if (_page == 4) { ShowWidgetMap(); RefreshGallery(); } },
+            () => { Changed(); if (_page == 4) { ShowWidgetMap(); RefreshGallery(); } },
             Changed);
     }
 
@@ -295,12 +298,14 @@ public sealed partial class MainWindow : Window, IDisposable
             tile.UserValueChanged += v => OnSliderChanged(d, v);
             tile.Engaged += on => OnEngage(d.Title, on);
             _rows.Add((d, tile));
+            if (d.Group == "width") _widthTile = tile;
             int at = first ? placed.GetValueOrDefault(d.Group) : panel.Children.Count;
             panel.Children.Insert(at, tile);
             placed[d.Group] = at + 1;
         }
-        AutoWidthSwitch.GotFocus += (_, _) => OnEngage(Loc.T("Maximum width"), true);
-        AutoWidthSwitch.LostFocus += (_, _) => OnEngage(Loc.T("Maximum width"), false);
+        UpdateWidthSliderRange();
+        AutoWidthSwitch.GotFocus += (_, _) => OnEngage(Loc.T("Fixed width"), true);
+        AutoWidthSwitch.LostFocus += (_, _) => OnEngage(Loc.T("Fixed width"), false);
     }
 
     private static readonly (string Name, uint Rgb)[] TintChoices =
@@ -388,6 +393,7 @@ public sealed partial class MainWindow : Window, IDisposable
         AttentionBounceSwitch.IsOn = CurrentSettings.AttentionBounce;
         BarBadgesSwitch.IsOn = CurrentSettings.BarBadges;
         AutoWidthSwitch.IsOn = CurrentSettings.AutoWidth;
+        UpdateWidthSliderRange();
         HoverRiseSwitch.IsOn = CurrentSettings.HoverRise;
         RiseNearSwitch.IsOn = CurrentSettings.RiseNear;
         MagnifyNearSwitch.IsOn = CurrentSettings.MagnifyNear;
@@ -454,6 +460,14 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         if (_loading) return;
         d.Set(CurrentSettings, v);
+        if (d.Group == "width" && CurrentSettings.AutoWidth)
+        {
+            CurrentSettings.AutoWidth = false;
+            bool was = _loading;
+            _loading = true;
+            AutoWidthSwitch.IsOn = false;
+            _loading = was;
+        }
         if (d.Material) MarkCustom();
         Changed();
     }
@@ -563,6 +577,18 @@ public sealed partial class MainWindow : Window, IDisposable
         Changed();
     }
 
+    private void UpdateWidthSliderRange()
+    {
+        if (_widthTile is null) return;
+        double maxWidth = DesktopDisplay.ComputeDisplayWidthLimit(
+            _displays, CurrentSettings.DockDisplayMode, CurrentSettings.DockDisplay, CurrentSettings.BarEdge);
+        bool was = _loading;
+        _loading = true;
+        _widthTile.SetRange(300, maxWidth);
+        _widthTile.SetValue(CurrentSettings.Width);
+        _loading = was;
+    }
+
     private void OnClockSecondsToggled(object s, RoutedEventArgs e) => Set(x => x.ShowClockSeconds = ClockSecondsSwitch.IsOn);
     private void OnAutoWidthToggled(object s, RoutedEventArgs e) => Set(x => x.AutoWidth = AutoWidthSwitch.IsOn);
     private void OnRiseNearToggled(object s, RoutedEventArgs e) => Set(x => x.RiseNear = RiseNearSwitch.IsOn);
@@ -585,7 +611,13 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnBarReserveToggled(object s, RoutedEventArgs e) => Set(x => x.BarReserve = BarReserveSwitch.IsOn);
     private void OnBarFullscreenHideToggled(object s, RoutedEventArgs e) => Set(x => x.BarFullscreenHide = BarFullscreenHideSwitch.IsOn);
     private void OnStatusStyleChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.StatusStyle = t); }
-    private void OnBarEdgeChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.BarEdge = t); }
+    private void OnBarEdgeChecked(object s, RoutedEventArgs e)
+    {
+        if (_loading || s is not RadioButton { Tag: string t }) return;
+        CurrentSettings.BarEdge = t;
+        UpdateWidthSliderRange();
+        Changed();
+    }
     private void OnTextColorChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.TextColor = t); }
 
     private void Changed()
@@ -693,7 +725,7 @@ public sealed partial class MainWindow : Window, IDisposable
                 return false;
             }
         }
-        else if (!result.Succeeded) { ShowMessage(InfoBarSeverity.Error, Loc.T("Could not save"), result.Error ?? "error"); return false; }
+        else if (!result.Succeeded) { ShowMessage(InfoBarSeverity.Error, Loc.T("Could not save"), result.Error ?? Loc.T("Could not save")); return false; }
         else { _session.ApplyCommitSuccess(sent, result.InstanceId, result.Revision); }
         // The settings window's XAML is Chinese source text: re-create it in
         // the new language, carrying edits made while the save was in flight.

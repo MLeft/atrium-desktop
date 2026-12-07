@@ -73,6 +73,15 @@ void RegisterClasses(HINSTANCE instance)
 
 void RefreshCaptureExclusion() { ApplyCapturePolicies(); }
 
+void Bar::ReapplyOwnCaptureExclusion()
+{
+    const bool visible = std::ranges::all_of(g_capturePolicies, [](const auto& entry) { return entry.second.visible; });
+    SetCaptureExclusion(visual_, visible);
+    SetCaptureExclusion(input_, visible);
+    if (genieOverlay_)
+        SetCaptureExclusion(genieOverlay_, visible);
+}
+
 // OLE drop target on the input window: files dragged over an app bring it to
 // the front after a moment; dropping opens them with that app.
 struct BarDropTarget : winrt::implements<BarDropTarget, IDropTarget> {
@@ -206,22 +215,41 @@ Bar::Bar(HINSTANCE instance, bool debugCapturable, std::wstring display)
     }
 
     // Stacking guard: raised again when covered, hidden behind full-screen apps.
-    const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE};
-    for (int i = 0; i < 3; ++i) {
-        hooks_[i] = SetWinEventHook(evs[i], evs[i], nullptr, &Bar::WinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        if (hooks_[i])
-            g_guards[hooks_[i]] = this;
-    }
+    InstallStackingHooks();
     SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
 
     render_ = std::thread([this] { RenderThread(); });
 }
 
+void Bar::InstallStackingHooks()
+{
+    if (inputDetached_)
+        return;
+    const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE};
+    for (int i = 0; i < 3; ++i) {
+        if (hooks_[i])
+            continue;
+        hooks_[i] = SetWinEventHook(evs[i], evs[i], nullptr, &Bar::WinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        if (hooks_[i])
+            g_guards[hooks_[i]] = this;
+    }
+}
+
+void Bar::UninstallStackingHooks()
+{
+    for (HWINEVENTHOOK& h : hooks_) {
+        if (h) {
+            UnhookWinEvent(h);
+            g_guards.erase(h);
+            h = nullptr;
+        }
+    }
+}
+
 Bar::~Bar()
 {
     DetachInput();
-    SetEvent(quit_);
-    if (render_.joinable())
+    if (!StopRendering(1500) && render_.joinable())
         render_.join();
     if (dropTarget_)
         RevokeDragDrop(input_);
@@ -239,14 +267,9 @@ Bar::~Bar()
 
 void Bar::DetachInput()
 {
+    inputDetached_ = true;
     StopAppAudio();
-    for (HWINEVENTHOOK& h : hooks_) {
-        if (h) {
-            UnhookWinEvent(h);
-            g_guards.erase(h);
-            h = nullptr;
-        }
-    }
+    UninstallStackingHooks();
     if (input_) {
         for (UINT_PTR id : {kTooltipTimer, kFileHoverTimer, kGuardTimer, kSlideTimer, kPointerTimer, kDisplayTimer, kCoverTimer, kNearTimer})
             KillTimer(input_, id);
@@ -294,10 +317,14 @@ LRESULT CALLBACK Bar::VisualProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (m == WM_BAR_CAPTURE && self) {
         // From the render thread: whether Atrium's windows may show in screenshots.
-        bool visible = w != 0;
-        g_capturePolicies[self].visible = visible;
-        ApplyCapturePolicies();
-        SetEvent(self->captureAck_);
+        // Ignore stale timed-out requests so a late ack cannot satisfy a newer request.
+        if (l == self->captureReqSeq_.load(std::memory_order_acquire)) {
+            bool visible = w != 0;
+            g_capturePolicies[self].visible = visible;
+            ApplyCapturePolicies();
+            self->captureAckSeq_.store(l, std::memory_order_release);
+            SetEvent(self->captureAck_);
+        }
         return 0;
     }
     if (m == WM_CLOSE && self) {
@@ -402,7 +429,7 @@ void Bar::Apply(const Settings& s)
 // Watching the pointer for the follow mode only with another display to follow it to.
 void Bar::WatchDisplaysIfNeeded()
 {
-    if (settings_.dockDisplayMode == L"follow" && displayOverride_.empty() && displays_.size() > 1)
+    if (visible_ && settings_.dockDisplayMode == L"follow" && displayOverride_.empty() && displays_.size() > 1)
         SetTimer(input_, kDisplayTimer, kPointerMs, nullptr);
     else
         KillTimer(input_, kDisplayTimer);
@@ -444,8 +471,15 @@ void Bar::WatchDisplays()
         ReadDisplays();
         target = std::ranges::find_if(displays_, [&](const DisplayInfo& d) { return d.monitor == monitor; });
     }
+    float destScale = 1.f;
+    if (target != displays_.end()) {
+        const auto idx = static_cast<size_t>(target - displays_.begin());
+        if (idx < displayDpis_.size() && displayDpis_[idx] > 0)
+            destScale = float(displayDpis_[idx]) / 96.f;
+    }
     // The pointer must stay at the actual edge; screen crossings do not summon the Dock.
-    if (target == displays_.end() || monitor == hmonitor_ || !AtDisplayEdge(edge_, point, target->bounds, FollowEdgeMargin(summonMonitor_ == monitor))) {
+    if (target == displays_.end() || monitor == hmonitor_ ||
+        !AtDisplayEdge(edge_, point, target->bounds, FollowEdgeMargin(summonMonitor_ == monitor, RemoteVisible(), destScale))) {
         summonMonitor_ = nullptr;
         return;
     }
@@ -460,14 +494,14 @@ void Bar::WatchDisplays()
     activeDisplay_ = target->id;
     summonMonitor_ = nullptr;
     KillTimer(input_, kSlideTimer);
-    covered_ = revealed_ = tucked_ = slidOut_ = scene_.tucked = false;
+    covered_ = revealed_ = revealedOverGame_ = tucked_ = slidOut_ = scene_.tucked = false;
     HideTooltip(), scene_.hoverKey.clear(), scene_.pointerX = scene_.pointerY = -1;
     SetRegion(false);
     Relayout();
     UpdateCover();
     // A summoned Dock stays visible long enough for the pointer to reach it.
-    if (!FullScreenInFront(hmonitor_)) {
-        revealed_ = true, leftAt_ = now, summonGraceUntil_ = now + 1200;
+    if (!BlocksEdgeReveal(hmonitor_)) {
+        revealed_ = true, revealedOverGame_ = false, leftAt_ = now, summonGraceUntil_ = now + 1200;
         Raise();
     }
     UpdateAutoHide();
@@ -502,11 +536,12 @@ void Bar::SetRegion(bool extended)
     regionExtended_ = extended;
     const int barW = int(scene_.bar.right - scene_.bar.left), barH = int(scene_.bar.bottom - scene_.bar.top);
     const int ext = extended ? rise_ : 0;
-    const int rgnMetrics[7] = {barW, barH, radius_, insetX_, insetTop_, ext, int(edge_)};
-    if (std::memcmp(appliedRgn_, rgnMetrics, sizeof(rgnMetrics)) == 0)
-        return;
     RECT cr{};
     GetClientRect(input_, &cr);
+    const int clientW = int(cr.right - cr.left), clientH = int(cr.bottom - cr.top);
+    const int rgnMetrics[9] = {barW, barH, radius_, insetX_, insetTop_, ext, int(edge_), clientW, clientH};
+    if (std::memcmp(appliedRgn_, rgnMetrics, sizeof(rgnMetrics)) == 0)
+        return;
     const EdgeFrame frame{edge_, cr};
     const RECT shape = frame.ToArea(RECT{insetX_, insetTop_, insetX_ + barW, insetTop_ + barH});
     HRGN rgn = ContinuousRegion(RECT{shape.left, shape.top, shape.right + 1, shape.bottom + 1}, radius_);
@@ -643,6 +678,8 @@ void CALLBACK Bar::WinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idO
     if (found == g_guards.end() || idObject != OBJID_WINDOW || idChild != CHILDID_SELF)
         return;
     Bar* bar = found->second;
+    if (!bar->visible_)
+        return;
     if (event == EVENT_OBJECT_LOCATIONCHANGE) {
         if (bar->filterTasks_ && !bar->layoutPending_) {
             const bool known =
@@ -662,8 +699,13 @@ void CALLBACK Bar::WinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idO
         }
         return;
     }
-    if (bar->settings_.taskbarApps != L"all")
-        bar->Relayout();
+    if (bar->settings_.taskbarApps != L"all") {
+        if (!bar->layoutPending_) {
+            bar->layoutPending_ = true;
+            PostMessageW(bar->input_, WM_BAR_LAYOUT, 0, 0);
+        }
+        return;
+    }
     bar->GuardStacking(event == EVENT_SYSTEM_FOREGROUND ? L"foreground" : L"move");
 }
 
@@ -677,9 +719,10 @@ void Bar::ExpectCover(UINT ms)
 
 void Bar::Reveal()
 {
-    if (!covered_ || revealed_ || !visible_ || FullScreenInFront(hmonitor_))
+    if (!covered_ || revealed_ || !visible_ || BlocksEdgeReveal(hmonitor_))
         return;
     revealed_ = true;
+    revealedOverGame_ = false;
     leftAt_ = 0;
     UpdateAutoHide();
 }
@@ -690,6 +733,7 @@ bool Bar::RevealOverGame()
         return false;
     const ULONGLONG now = GetTickCount64();
     revealed_ = true;
+    revealedOverGame_ = true;
     leftAt_ = now;
     summonGraceUntil_ = now + 2500;
     UpdateAutoHide(); // raised without activation (Raise)
@@ -707,8 +751,14 @@ void Bar::UpdateAutoHide()
     if (tuck) {
         HideTooltip();
         SetRegion(false);
-        // The painter's slide out takes kSlideOutMs; then the windows go.
-        SetTimer(input_, kSlideTimer, UINT(BarPainter::kSlideOutMs) + 60, nullptr);
+        if (!appliedVisible_) {
+            KillTimer(input_, kSlideTimer);
+            slidOut_ = true;
+            Log(L"bar: starts hidden under foreground fullscreen app");
+        } else {
+            // The painter's slide out takes kSlideOutMs; then the windows go.
+            SetTimer(input_, kSlideTimer, UINT(BarPainter::kSlideOutMs) + 60, nullptr);
+        }
         UpdateNearWatch();
         Publish();
         return;
@@ -721,7 +771,7 @@ void Bar::UpdateAutoHide()
         Publish();
     }
     UpdateNearWatch();
-    if (visible_)
+    if (visible_ && !ScanAboveVisual(BarRect(), ShellTaskbar(), revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide)).ignoredCover)
         Raise();
 }
 
@@ -878,17 +928,34 @@ bool Bar::ShowOwnWindowsToCapture(bool visible)
         return false;
     if (debugCapturable_)
         visible = true;
-    if (visible == captureVisible_)
+    if (visible == captureVisible_ && !captureDesynced_)
         return true;
     // The windows belong to the UI thread; it answers once they are changed.
+    const LPARAM seq = captureReqSeq_.fetch_add(1, std::memory_order_acq_rel) + 1;
     ResetEvent(captureAck_);
-    PostMessageW(visual_, WM_BAR_CAPTURE, visible ? 1 : 0, 0);
-    if (!WaitCaptureAckOrQuit(quit_, captureAck_, 1000)) {
+    PostMessageW(visual_, WM_BAR_CAPTURE, visible ? 1 : 0, seq);
+    const ULONGLONG deadline = GetTickCount64() + 1000;
+    bool acked = false;
+    for (;;) {
+        if (captureAckSeq_.load(std::memory_order_acquire) == seq) {
+            acked = true;
+            break;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+            break;
+        if (!WaitCaptureAckOrQuit(quit_, captureAck_, static_cast<DWORD>(deadline - now)))
+            break;
+    }
+    if (!acked) {
+        captureDesynced_ = true;
         if (WaitForSingleObject(quit_, 0) != WAIT_TIMEOUT)
             return false;
         Log(L"render: the UI thread did not confirm the capture exclusion in time");
+        return false;
     }
     captureVisible_ = visible;
+    captureDesynced_ = false;
     Log(L"render: Atrium %s screenshots", visible ? L"shows in" : L"is kept out of");
     return true;
 }
@@ -896,17 +963,28 @@ bool Bar::ShowOwnWindowsToCapture(bool visible)
 void Bar::RenderThread()
 {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    int consecutiveRetries = 0;
     while (WaitForSingleObject(quit_, 0) == WAIT_TIMEOUT) {
+        const ULONGLONG startedAt = GetTickCount64();
         SessionEnd end = SessionEnd::Retry;
         try {
             end = RenderSession();
         } catch (const winrt::hresult_error& e) {
-            Log(L"render: 0x%08X %s; rebuilding in 1 s", static_cast<unsigned>(e.code()), e.message().c_str());
+            const DWORD delayMs = static_cast<DWORD>(CapturePolicy::RenderRetryDelayMs(consecutiveRetries + 1));
+            Log(L"render: 0x%08X %s; rebuilding in %lu ms", static_cast<unsigned>(e.code()), e.message().c_str(), delayMs);
         }
-        if (end == SessionEnd::Retry)
+        if (end == SessionEnd::Retry) {
             NotifyGenieDeviceLost();
-        if (end == SessionEnd::Exit || (end == SessionEnd::Retry && WaitForSingleObject(quit_, 1000) != WAIT_TIMEOUT))
-            break;
+            const ULONGLONG ranMs = GetTickCount64() - startedAt;
+            consecutiveRetries = ranMs >= 10000 ? 1 : std::min(consecutiveRetries + 1, 10);
+            const DWORD delayMs = static_cast<DWORD>(CapturePolicy::RenderRetryDelayMs(consecutiveRetries));
+            if (WaitForSingleObject(quit_, delayMs) != WAIT_TIMEOUT)
+                break;
+        } else {
+            consecutiveRetries = 0;
+            if (end == SessionEnd::Exit)
+                break;
+        }
     }
     winrt::uninit_apartment();
 }

@@ -71,7 +71,9 @@ public:
     std::function<void(HWND)> onWindowClaimed;
 
     void SetEnabled(bool on);
-    bool Enabled() const { return enabled_; }
+    bool Enabled() const { return Active(); }
+    void SetSuspended(bool suspended);
+    bool Suspended() const { return suspended_; }
     // Apps Stage Manager leaves alone (screenshot tools and anything the user lists).
     void SetExcluded(std::vector<std::wstring> apps);
     bool Excluded(const std::wstring& app) const { return StageAppExcluded(excluded_, app); }
@@ -86,7 +88,7 @@ public:
     // or not minimized windows go to the strip; the user's minimize of a stage window only when they do.
     bool OwnsMinimize(HWND window) const
     {
-        return enabled_ && (parked_.contains(window) || Flying(window) || (minimizeToStrip_ && (up_.contains(window) || InStage(window))));
+        return Active() && (parked_.contains(window) || Flying(window) || (minimizeToStrip_ && (up_.contains(window) || InStage(window))));
     }
     void SetMinimizeToStrip(bool on);
     // EVENT_SYSTEM_MINIMIZESTART (its hook while the option is on): at once, not when the task model next reports.
@@ -197,7 +199,7 @@ private:
     void UpdateIconVersions(const std::vector<TaskItem>& items);
     void ReleaseExcludedUpWindows();
     void Stage(const Set& keys, bool add, HWND front, bool activate, const std::unordered_map<HWND, Pose>* fly = nullptr);
-    void ParkReplacedWindows(const Set& keys, std::vector<Set>& left, std::vector<Set>& others);
+    void ParkReplacedWindows(const Set& keys, Set& left, Set& others);
     void RemoveKeysFromRecent(const Set& keys);
     void Park(HWND window, const std::wstring& key);
     void Unpark(const Set& keys, HWND front, bool activate, const std::unordered_map<HWND, Pose>* fly = nullptr, bool moveBeside = true);
@@ -213,6 +215,7 @@ private:
     void PruneSurfaceCaches();
     void RecordActiveIconKeys();
     bool IsHigherIntegrity(HWND window, const std::wstring& appKey);
+    static bool IsAuxiliaryUpdaterWindow(HWND window);
     void ReleaseUp();          // the stage's windows get their own minimize animation back
     bool AdoptMinimized();     // the stage's apps whose windows were all minimized go to the strip
     bool CollectAdoptedForTask(const TaskItem& t, ULONGLONG now, std::unordered_map<HWND, RECT>& up, std::vector<HWND>& flyIn);
@@ -221,7 +224,7 @@ private:
     void KeepPicture();        // a picture of the window in front, ready for when it is minimized
     void RequestPicture(HWND window, bool urgent = false);
     void SetLarge(Flight& f);  // the flight's large picture, if the window has one
-    bool Beside(RECT& frame) const { return enabled_ && avoid_ && !autoHide_ && !IsRectEmpty(&rect_) && StageBesideRect(frame, Zone(), WorkArea(), onRight_); }
+    bool Beside(RECT& frame) const { return Active() && avoid_ && !autoHide_ && !IsRectEmpty(&rect_) && StageBesideRect(frame, Zone(), WorkArea(), onRight_); }
     void MoveBeside(HWND window, bool allowCrossMonitor = false); // the window beside the strip (minimized: where it comes back)
     void ForgetImages(const std::wstring& key, bool large)
     {
@@ -251,6 +254,12 @@ private:
 
     // The strip.
     void Rebuild(bool keepAnchor = true);
+    bool Active() const { return enabled_ && !suspended_; }
+    void SuspendStage();
+    void ResumeStage();
+    void ForgetWindowPicture(HWND window);
+    void CollectLiveResumeWindows(const StageDisplaySavedState& state, const std::vector<StageSavedWindow>& stStage,
+                                  std::unordered_map<uintptr_t, StageLiveWindow>& liveValidByHwnd, std::unordered_set<uintptr_t>& otherDesktopHwnds);
     std::vector<Entry> BuildStripEntries() const;
     void Layout();
     void Show();
@@ -315,8 +324,10 @@ private:
     Surface flight_; // over the whole screen while pictures fly
     WindowSnapshots snapshots_;
     winrt::com_ptr<IVirtualDesktopManager> desktops_; // the strip shows the current virtual desktop's windows
-    bool enabled_ = false, onRight_ = false, autoHide_ = false, minimizeToStrip_ = false, dragMerge_ = true, closeButton_ = true, scrollWrap_ = true,
-         avoid_ = true, notFullscreen_ = true;
+    bool enabled_ = false, suspended_ = false, onRight_ = false, autoHide_ = false, minimizeToStrip_ = false, dragMerge_ = true, closeButton_ = true,
+         scrollWrap_ = true, avoid_ = true, notFullscreen_ = true;
+    StageDisplaySavedState suspendedState_;
+    std::vector<StageSavedWindow> suspendedStage_;
     int closeHot_ = -1, closePressed_ = -1; // the card whose close button is under the pointer, pressed
     BarEdge barEdge_ = BarEdge::Bottom;
     std::unordered_map<HWND, RECT> up_; // the stage's windows up on this screen at the last look, and where (px)
@@ -329,6 +340,7 @@ private:
     bool applied_ = false;             // the settings have said once whether it is on
     std::wstring displayId_;
     HWND raise_ = nullptr;             // to put back on top once the windows coming back have
+    bool raiseActivate_ = false;
     HMONITOR monitor_ = nullptr;
     HMONITOR desktopFgMonitor_ = nullptr;
     std::vector<TaskItem> items_;

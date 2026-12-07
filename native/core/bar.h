@@ -31,6 +31,7 @@
 #include <dwrite_3.h>
 #include <ole2.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -43,6 +44,15 @@
 #include <vector>
 
 namespace atrium {
+
+inline int ChooseAutoBarRoomWidth(int currentRoomW, int barW, int maxW, int step)
+{
+    const int cap = std::max(barW, maxW);
+    const int s = std::max(step, 1);
+    if (currentRoomW < barW || currentRoomW > cap || currentRoomW - barW > 2 * s)
+        return std::min(cap, barW + s);
+    return currentRoomW;
+}
 
 inline constexpr wchar_t kClockKey[] = L"#clock", kStartKey[] = L"#start", kNotifyKey[] = L"#notify", kTrayKey[] = L"#tray", kImeKey[] = L"#ime",
                          kStatusKey[] = L"#status", kMoreKey[] = L"#more", kDesktopKey[] = L"#desktop", kLaunchpadKey[] = L"#launchpad",
@@ -294,6 +304,8 @@ private:
     void NotifyGenieDeviceLost();
     void SetRegion(bool extended); // input region: the shape, plus the room above it while magnified
     static void CALLBACK WinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD thread, DWORD time);
+    void InstallStackingHooks();
+    void UninstallStackingHooks();
     void GuardStacking(const wchar_t* why);
     RECT BarOverlapZone() const;
     bool MonitorCoveredByApp() const;
@@ -307,11 +319,19 @@ private:
     void WatchDisplays();  // summon the shared Dock on another display, after the hover delay
     void WatchDisplaysIfNeeded(); // its timer, in the follow mode with several displays
     void Raise();
+    struct TopWindowScan {
+        bool trayAbove = false;
+        bool ignoredCover = false;
+        HWND cover = nullptr;
+    };
+    TopWindowScan ScanAboveVisual(const RECT& area, HWND tray, bool allowFullscreenRaise = false) const;
     void PlaceWindows(const RECT& win, bool shown);
+    void ReapplyOwnCaptureExclusion();
 
     bool debugCapturable_ = false;
     uint64_t dropId_ = 0;
     bool ShowOwnWindowsToCapture(bool visible); // render thread; waits for the UI thread
+    bool OwnWindowsVisibleInCapture() const { return captureVisible_.load(std::memory_order_acquire) && !captureDesynced_; }
     HWND visual_ = nullptr;
     HWND input_ = nullptr;
     void UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve);
@@ -351,6 +371,8 @@ private:
     int dragX_ = 0, grabDx_ = 0;
     // App strip metrics of the last layout (client px).
     int appsLeft_ = 0, pitch_ = 1, plate_ = 0, shown_ = 0;
+    int roomW_ = 0;
+    bool lastAutoWidth_ = true;
     std::vector<std::wstring> hidden_; // apps behind the overflow entry
     int unread_ = 0;
     bool dnd_ = false;
@@ -363,7 +385,7 @@ private:
     bool trayHeldUp_ = false;  // the system taskbar is up without the user (logged once)
     HWND previousForeground_ = nullptr;
     RECT applied_{};      // last window rect given to SetWindowPos
-    int appliedRgn_[7]{}; // bar width, height, radius, insets, extension and edge of the last region
+    int appliedRgn_[9]{}; // bar width, height, radius, insets, extension, edge and client size of the last region
     // Room around the shape inside the windows (px): sides (shadow plus the
     // magnified bar's stretch), top (shadow plus magnified icons).
     int insetX_ = 0, insetTop_ = 0;
@@ -374,10 +396,11 @@ private:
     std::map<HWND, GlassPanel> panels_;
     // Stacking guard.
     HWINEVENTHOOK hooks_[3]{};
+    bool inputDetached_ = false;
     // Auto-hide: `covered_` by a maximized or full-screen app, `revealed_` by
     // the pointer; `tucked_` slides the bar off the screen, after which its
     // windows are hidden (`slidOut_`).
-    bool covered_ = false, revealed_ = false, tucked_ = false, slidOut_ = false;
+    bool covered_ = false, revealed_ = false, revealedOverGame_ = false, tucked_ = false, slidOut_ = false;
     // The pointer just above the glass: its place along the bar, and what answers it —
     // the glass rising (hoverRise and riseNear) and the icons magnifying (magnifyNear).
     float nearX_ = -1;
@@ -416,7 +439,10 @@ private:
     HANDLE quit_ = nullptr;
     HANDLE frame_ = nullptr; // a capture frame arrived
     HANDLE captureAck_ = nullptr; // the UI thread changed the windows' capture exclusion
+    std::atomic<LPARAM> captureReqSeq_{0}; // sequence of the latest WM_BAR_CAPTURE request
+    std::atomic<LPARAM> captureAckSeq_{0}; // sequence most recently applied on the UI thread
     std::atomic<bool> captureVisible_{false}; // Atrium's windows show in screenshots (render thread)
+    bool captureDesynced_ = false;            // UI timed out confirming capture exclusion (render thread)
     CapturePolicy capturePolicy_;
     std::thread render_;
 };

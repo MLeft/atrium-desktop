@@ -264,7 +264,8 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
 
     const EdgeFrame wa{target.edge, target.mi.rcWork};
     const int screenW = int(wa.Along()) - 2 * m.inset;
-    const int maxW = std::max(m.barH * 2, std::min(Px(st.width, s), screenW - StretchForMagnify(m.mag, m.plate, m.gap)));
+    const int displayMaxW = std::max(m.barH * 2, screenW - StretchForMagnify(m.mag, m.plate, m.gap));
+    const int maxW = st.autoWidth ? displayMaxW : std::max(m.barH * 2, std::min(Px(st.width, s), displayMaxW));
     FitAppStrip(m, s, screenW, maxW, rightPlates, statusSlots);
     m.statusW = m.plate + statusSlots * (m.plate + m.gap);
     m.v = (m.barH - m.plate) / 2;
@@ -275,8 +276,19 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     // sides half of the magnified stretch; above, the raised glass and magnified or hopping icons.
     m.range = float(m.pitch) * 2.3f;
     const int stretch = StretchForMagnify(m.mag, m.plate, m.gap);
-    // The window keeps the width of the widest bar the settings allow, and the bar sits centred in it.
-    const int roomW = std::max(m.barW, maxW);
+    // Keep room around the bar (stepped hysteresis when autoWidth is on, fixed maxW otherwise), centred in the window.
+    if (target.monitorChanged || target.edge != edge_ || st.autoWidth != lastAutoWidth_)
+        roomW_ = 0;
+    lastAutoWidth_ = st.autoWidth;
+    int roomW = 0;
+    if (!st.autoWidth) {
+        roomW = std::max(m.barW, maxW);
+        roomW_ = roomW;
+    } else {
+        const int step = std::max(m.pitch * 4, Px(320, s));
+        roomW = ChooseAutoBarRoomWidth(roomW_, m.barW, maxW, step);
+        roomW_ = roomW;
+    }
     const int side = m.inset + (stretch + 1) / 2 + (stretch ? Px(2, s) : 0);
     m.insetX = side + (roomW - m.barW) / 2;
     const int lift = std::max(int(std::ceil(float(m.icon) * (m.mag - 1))), int(std::ceil(float(m.icon) * 0.55f)));
@@ -495,23 +507,28 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
 
 void Bar::ApplyLayout(const RelayoutTarget& target, const LayoutMetrics& m)
 {
-    // The window only changes when the bar's size does (not on every drag move).
-    const bool shown = visible_ && !slidOut_;
-    if (!dragging_ || !EqualRect(&m.win, &applied_) || shown != appliedVisible_)
-        PlaceWindows(m.win, shown);
+    const bool settleBeforeShow = !appliedVisible_ && visible_ && !slidOut_;
     window_ = m.win;
     monitor_ = target.mi.rcMonitor;
     hmonitor_ = target.mon;
-    UpdateAppBar(target.mon, target.mi.rcMonitor, m.reserve);
     scale_ = target.scale;
     insetX_ = m.insetX;
     insetTop_ = m.insetTop;
     rise_ = m.rise;
     radius_ = m.radius;
+    if (settleBeforeShow) {
+        // Settle fullscreen/game auto-hide before showing any window or publishing the first render snapshot.
+        UpdateCover();
+    }
+    // The window only changes when the bar's size does (not on every drag move).
+    const bool shown = visible_ && !slidOut_;
+    if ((shown || appliedVisible_) && (!dragging_ || !EqualRect(&m.win, &applied_) || shown != appliedVisible_))
+        PlaceWindows(m.win, shown);
+    UpdateAppBar(target.mon, target.mi.rcMonitor, m.reserve);
     SetRegion(regionExtended_);
     UpdateTooltips();
     Publish();
-    if (settings_.barDodge && settings_.autoHide != L"always" && !coverPending_ && input_) {
+    if (visible_ && settings_.barDodge && settings_.autoHide != L"always" && !coverPending_ && input_) {
         coverPending_ = true;
         SetTimer(input_, kCoverTimer, kCoverMs, nullptr);
     }

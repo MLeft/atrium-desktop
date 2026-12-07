@@ -20,6 +20,7 @@
 #include <windows.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <utility>
 #include <string>
@@ -53,8 +54,11 @@ public:
     bool On() const { return on_; }
     // Displays, scaling or the work area changed: placed again.
     void RefreshDisplays();
+    void OnTaskbarCreated();
     void SetStatus(const SystemStatus& status);
     void SetIme(const std::wstring& glyph);
+    void SetWeatherLocation(const WeatherLocationOverride& location);
+    void ReloadLanguage();
     // The bar's glass on screen (popups open below it), and an entry's ("#control", "#clock").
     RECT BarRect() const { return rect_; }
     RECT EntryRect(const std::wstring& key) const;
@@ -71,6 +75,8 @@ public:
     std::function<void(const TrayIcon& icon, RECT cell, bool right)> onTrayClick;
     // The tray's icons or the apps' attention changed: the kept apps are drawn again.
     void TrayChanged();
+    // True while a popup opened from the menu bar is open: a revealed menu bar stays up.
+    std::function<bool()> keepShown;
 
 private:
     struct Item {
@@ -85,9 +91,18 @@ private:
     void Paint(Canvas& c);
     void PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink);
     void Layout();
-    void Place();
+    void Place(bool reRegister = false);
     void UpdateShown();
-    void UpdateAppBar(bool on);
+    void WatchPointer();
+    struct CoverScan {
+        HWND cover = nullptr;
+        HWND lowestProtected = nullptr;
+        bool protectedAbove = false;
+    };
+    CoverScan ScanCoverAbove(bool scanAll = false) const;
+    void GuardStacking();
+    void UnhookEvents();
+    void UpdateAppBar(bool on, bool reRegister = false);
     void ApplyBackdrop();
     void UpdateSources(); // the weather and the radios are read while their entries show
     void StopRadios();
@@ -104,11 +119,18 @@ private:
     bool on_ = false;
     bool shown_ = false;     // on screen (not stepped aside for a full-screen app)
     bool fullScreen_ = false; // ABN_FULLSCREENAPP
+    bool steppedAside_ = false;
+    bool revealed_ = false;
+    ULONGLONG leftAt_ = 0;
+    std::map<HWND, std::pair<int, ULONGLONG>> raises_;
     MenuBarStyle style_ = MenuBarStyle::Light; // as chosen
     bool systemLight_ = true;                  // Windows' theme, for MenuBarStyle::System
     MenuBarStyle Look() const { return style_ != MenuBarStyle::System ? style_ : systemLight_ ? MenuBarStyle::Light : MenuBarStyle::Dark; }
     std::vector<std::wstring> shownItems_;
     bool appBar_ = false;
+    bool appBarNeedsReRegister_ = false;
+    HWND appBarShellTray_ = nullptr;
+    DWORD appBarShellPid_ = 0;
     RECT rect_{};    // screen px
     HMONITOR monitor_ = nullptr;
     float scale_ = 1;
@@ -119,10 +141,11 @@ private:
     SystemStatus status_;
     std::wstring ime_;
     std::wstring clock_;
-    HWINEVENTHOOK hook_ = nullptr;
+    HWINEVENTHOOK hooks_[2]{};
     winrt::com_ptr<IDWriteFactory> dwrite_; // measuring the titles
     std::unique_ptr<WeatherSource> weatherSource_;
     Weather weather_;
+    WeatherLocationOverride weatherLocation_;
     // Bluetooth: read on a worker every little while (the radio APIs block).
     std::thread radioThread_;
     HANDLE radioQuit_ = nullptr;

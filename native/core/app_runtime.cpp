@@ -117,9 +117,12 @@ void RecordGames(const std::vector<TaskItem>& all)
 void OnTasksChanged()
 {
     const double t0 = ClockMs();
-    WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get());
+    WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get());
     const std::vector<TaskItem> all = g_app.tasks->Snapshot(true);
     RecordGames(all);
+    SyncGamePause();
+    if (g_app.gamePause.paused)
+        return;
     if (g_app.stage)
         g_app.stage->Update(all);
     if (g_app.trayPanel)
@@ -294,8 +297,17 @@ void AddTrayIcon()
     nid.hIcon = static_cast<HICON>(
         LoadImageW(g_app.instance, MAKEINTRESOURCEW(IDI_ATRIUM), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     wcscpy_s(nid.szTip, L"Atrium");
-    g_app.trayAdded = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
-    const DWORD err = g_app.trayAdded ? 0 : GetLastError();
+    bool modifiedExisting = false;
+    DWORD addErr = 0;
+    g_app.trayAdded = TryRegisterTrayIcon(
+        [&] {
+            if (Shell_NotifyIconW(NIM_ADD, &nid) != FALSE)
+                return true;
+            addErr = GetLastError();
+            return false;
+        },
+        [&] { return Shell_NotifyIconW(NIM_MODIFY, &nid) != FALSE; }, &modifiedExisting);
+    const DWORD err = g_app.trayAdded ? 0 : addErr;
     DestroyIcon(nid.hIcon);
     static bool failLogged = false;
     static DWORD lastErr = 0;
@@ -319,7 +331,7 @@ void AddTrayIcon()
     nid.uVersion = NOTIFYICON_VERSION_4;
     if (!Shell_NotifyIconW(NIM_SETVERSION, &nid))
         Log(L"tray: could not set notification icon version");
-    Log(L"tray: Atrium notification icon added");
+    Log(modifiedExisting ? L"tray: Atrium notification icon updated (already registered)" : L"tray: Atrium notification icon added");
 }
 
 void RemoveTrayIcon()
@@ -370,6 +382,8 @@ void OpenSystem(const std::wstring& what)
 
 void UpdateStatus()
 {
+    if (g_app.gamePause.paused)
+        return;
     if (g_app.status)
         g_app.status->Refresh();
 }
@@ -431,11 +445,14 @@ AppMenuEnv MenuEnv()
         g_app.stage.get(),
         []() -> Bar& { return ActiveBar(); },
         [](const wchar_t* page) { OpenSettings(page); },
-        [] { return g_app.barOn.value_or(true); },
-        [] { return g_app.widgetsOn; },
+        [] { return g_app.userSettings.bar; },
+        [] { return g_app.userSettings.widgets; },
+        [] { return g_app.userSettings.stageManager; },
         SetBarModule,
         SetWidgetsModule,
         SetStageManager,
+        [] { return g_app.gamePause.paused; },
+        ResumeFromGamePause,
     };
 }
 
@@ -464,6 +481,15 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor) { ShowOver
 
 void Reorder(const std::wstring& key, int to) { ReorderBarTask(MenuEnv(), key, to); }
 
+void HandleForegroundTaskChange(HWND)
+{
+    if (WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get()) &&
+        g_app.host)
+        PostMessageW(g_app.host, WM_BADGES, 0, 0);
+    if (g_app.host)
+        PostMessageW(g_app.host, WM_GAME_WATCH, 1, 0);
+}
+
 void InitializeSubsystems(HINSTANCE instance, Settings& settings)
 {
     StartShellLaunch();
@@ -479,6 +505,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         GetWindowThreadProcessId(window, &pid);
         MessengerFlashed(ProgramOf(window), pid);
     });
+    g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
     g_app.catalog = std::make_unique<AppCatalog>(g_app.host, WM_CATALOG);
     g_app.start = std::make_unique<StartMenu>(instance, *g_app.tasks, *g_app.catalog);
     MakeExtras(instance);
@@ -488,6 +515,10 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.start->onSystem = OpenSystem, g_app.start->SetPowerNotify(g_app.host, WM_NOTICE);
     g_app.start->menu = g_app.menu.get();
     g_app.notes = std::make_unique<Notifications>(instance);
+    g_app.notes->onUpdatePopupShown = [] {
+        if (g_app.updates)
+            g_app.updates->AcknowledgePreparedUpdate();
+    };
     g_app.tray = std::make_unique<TrayModel>(g_app.host, WM_TRAY_ICONS, [] {
         std::vector<PinnedApp> names;
         for (const auto& app : g_app.catalog->Apps())
@@ -659,6 +690,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
 {
     g_app.desktopAgentStopping.store(true);
     g_app.displaysReady = false;
+    ClearGamePauseWatch();
     if (g_app.tray)
         g_app.tray->SetDesktopAgent(nullptr);
     if (g_app.desktopAgent) {
@@ -711,6 +743,10 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     g_app.drainingBars.clear(), g_app.secondaryBars.clear(), g_app.bar.reset();
     g_app.chrome.reset();
     StopShellLaunch();
+    if (g_app.guard) {
+        CloseHandle(g_app.guard);
+        g_app.guard = nullptr;
+    }
     if (startupThread.joinable())
         startupThread.join();
     Log(L"core: exited");

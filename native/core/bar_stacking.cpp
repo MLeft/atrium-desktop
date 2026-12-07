@@ -31,27 +31,29 @@ enum class TrayAction { None, Done, Raise };
 
 // Windows the bar never climbs over: menus, tooltips, the shell's own
 // surfaces, input method windows.
-bool IgnoredCover(HWND w)
+bool IgnoredCover(HWND w, bool allowFullscreenRaise = false)
 {
     wchar_t cls[96] = {};
     GetClassNameW(w, cls, 96);
     const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
     const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
     const HWND fg = GetForegroundWindow();
-    if (ShouldIgnoreTopmostCover(cls, style, ex, fg && w == fg, fg && GetWindow(w, GW_OWNER) == fg))
-        return true;
-    // The window in front over its whole screen (a screenshot tool's capture layer, a topmost full-screen
-    // app) has the screen: the bar does not push itself over it (#264). A game keeps its own rules (the bar
-    // summoned over it with the Win key stays up).
     RECT r{};
-    MONITORINFO mi{sizeof(mi)};
-    if (fg && (w == fg || GetWindow(w, GW_OWNER) == fg) && !IsGameWindow(w) && GetWindowRect(w, &r) &&
-        GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top &&
-        r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom)
+    const bool coversMon = GetWindowRect(w, &r) && CoversMonitor(w, r);
+    const bool isFg = fg && w == fg;
+    const bool ownerFg = fg && GetWindow(w, GW_OWNER) == fg;
+    if (ShouldIgnoreTopmostOverlayWindow(cls, style, ex, isFg, ownerFg, coversMon))
         return true;
-    BOOL cloaked = FALSE;
-    DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    return cloaked != FALSE;
+    // The window in front over its whole screen (a topmost capture layer or true full-screen
+    // app) has the screen: the bar does not push itself over it (#264). A non-topmost maximized
+    // app whose custom frame reaches the monitor edges (#326) is NOT exempt if the bar lost topmost.
+    if (!IsGameWindow(w) && coversMon) {
+        if ((ex & WS_EX_TOPMOST) != 0)
+            return true;
+        if (!allowFullscreenRaise && (isFg || ownerFg) && FillsScreen(w))
+            return true;
+    }
+    return IsCloakedWindow(w);
 }
 
 bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
@@ -304,7 +306,7 @@ bool Bar::MonitorOverlappedByApp() const
 void Bar::UpdateCover()
 {
     if (!visible_) {
-        covered_ = revealed_ = false;
+        covered_ = revealed_ = revealedOverGame_ = false;
         leftAt_ = 0;
         KillTimer(input_, kPointerTimer);
         UpdateAutoHide();
@@ -333,8 +335,19 @@ void Bar::UpdateCover()
         knownFullScreen = game;
         covered = (dodge && MonitorOverlappedByApp()) || MonitorCoveredByApp() || MonitorCoveredByMeetingToolbar() || game || expected;
     }
-    if (covered == covered_)
+    if (covered == covered_) {
+        if (covered_ && revealed_) {
+            const bool blocked = BlocksEdgeReveal(hmonitor_);
+            if (revealedOverGame_ && !blocked) {
+                revealedOverGame_ = false;
+            } else if (!revealedOverGame_ && blocked) {
+                revealed_ = false;
+                leftAt_ = 0;
+                UpdateAutoHide();
+            }
+        }
         return;
+    }
     covered_ = covered;
     // Maximizing with the pointer on the bar keeps it up until the pointer leaves;
     // in dodge mode, dragging a window edge down with the mouse button pressed lets it tuck right away.
@@ -343,6 +356,7 @@ void Bar::UpdateCover()
     RECT zone = EdgeZone();
     const bool draggingWindow = dodge && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     revealed_ = covered && !slidOut_ && !draggingWindow && PtInRect(&zone, p) && !(knownFullScreen || FullScreenInFront(hmonitor_));
+    revealedOverGame_ = false;
     leftAt_ = 0;
     if (mode == L"fullscreen" || dodge)
         Log(L"bar: monitor %p %s (%s%s)", hmonitor_, covered ? L"covered: auto-hide" : L"clear", mode.c_str(), dodge ? L"+dodge" : L"");
@@ -361,42 +375,66 @@ void Bar::Raise()
     SetWindowPos(input_, visual_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+Bar::TopWindowScan Bar::ScanAboveVisual(const RECT& area, HWND tray, bool allowFullscreenRaise) const
+{
+    TopWindowScan scan;
+    RECT r{}, overlap{};
+    for (HWND w = GetTopWindow(nullptr); w && w != visual_; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (w == tray) {
+            scan.trayAbove = true;
+            continue;
+        }
+        if (w == input_ || !IsWindowVisible(w))
+            continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == GetCurrentProcessId() || IsCloakedWindow(w))
+            continue;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (IsClickThroughLayered(ex))
+            continue;
+        const bool overlapping = GetWindowRect(w, &r) && IntersectRect(&overlap, &r, &area);
+        if (!(ex & WS_EX_TOPMOST)) {
+            if (!IgnoredCover(w, allowFullscreenRaise)) {
+                if (!scan.cover)
+                    scan.cover = w; // the bar has lost its topmost place
+            } else if (overlapping) {
+                scan.ignoredCover = true;
+            }
+            continue;
+        }
+        if (overlapping) {
+            if (!IgnoredCover(w, allowFullscreenRaise)) {
+                if (!scan.cover)
+                    scan.cover = w;
+            } else {
+                scan.ignoredCover = true;
+            }
+        }
+    }
+    return scan;
+}
+
 void Bar::PlaceWindows(const RECT& win, bool shown)
 {
     const UINT show = shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
-    const UINT visualZ = (shown && !appliedVisible_) ? 0 : SWP_NOZORDER;
+    const bool becomingVisible = shown && !appliedVisible_;
+    const bool allowFs = revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide);
+    const bool wantTopmost = shown && !belowTray_ && (becomingVisible || (GetWindowLongPtrW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+    const bool canRaise = wantTopmost && !ScanAboveVisual(win, ShellTaskbar(), allowFs).ignoredCover;
+    const UINT visualZ = canRaise ? 0 : SWP_NOZORDER;
     SetWindowPos(visual_, HWND_TOPMOST, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show | visualZ);
     // Input window right below the visual one, region = the rounded shape.
     SetWindowPos(input_, visual_, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show);
     applied_ = win;
     appliedVisible_ = shown;
+    if (becomingVisible)
+        ReapplyOwnCaptureExclusion();
 }
 
 bool ShouldIgnoreTopmostCover(std::wstring_view cls, LONG_PTR style, LONG_PTR exStyle, bool isForeground, bool ownerIsForeground)
 {
-    static const wchar_t* const kClasses[] = {L"#32768",
-                                              L"tooltips_class32",
-                                              L"Shell_SecondaryTrayWnd",
-                                              L"NotifyIconOverflowWindow",
-                                              L"TopLevelWindowForOverflowXamlIsland",
-                                              L"Xaml_WindowedPopupClass",
-                                              L"XamlExplorerHostIslandWindow",
-                                              L"Windows.UI.Core.CoreWindow",
-                                              L"SysShadow",
-                                              L"IME",
-                                              L"MSCTFIME UI",
-                                              L"ForegroundStaging",
-                                              L"MultitaskingViewFrame",
-                                              L"Shell_InputSwitchTopLevelWindow",
-                                              L"Progman",
-                                              L"WorkerW"};
-    for (const wchar_t* c : kClasses)
-        if (cls == c)
-            return true;
-    if ((exStyle & WS_EX_TRANSPARENT) && (exStyle & WS_EX_LAYERED))
-        return true; // click-through overlays
-    const bool menuPopup = (style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION && !(exStyle & WS_EX_APPWINDOW);
-    return menuPopup && ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || isForeground || ownerIsForeground);
+    return ShouldIgnoreTopmostOverlayWindow(cls, style, exStyle, isForeground, ownerIsForeground);
 }
 
 // Keeps the bar on top: hidden behind a full-screen app, below a revealed
@@ -409,49 +447,40 @@ bool ShouldIgnoreTopmostCover(std::wstring_view cls, LONG_PTR style, LONG_PTR ex
 void Bar::GuardStacking(const wchar_t* why)
 {
     UpdateCover();
-    if (!visible_ || tucked_ || dragging_)
+    if (!visible_ || tucked_ || dragging_) {
+        if (tucked_ && belowTray_) {
+            belowTray_ = false;
+            SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+        }
         return;
+    }
     const RECT bar = BarRect();
-    RECT r{}, overlap{}, trayRect{};
+    RECT trayRect{};
     HWND tray = ShellTaskbar();
     const bool trayOver = TrayOverlaps(tray, bar, trayRect);
-    bool trayAbove = false;
-    HWND cover = nullptr;
-    for (HWND w = GetTopWindow(nullptr); w && w != visual_; w = GetWindow(w, GW_HWNDNEXT)) {
-        if (w == tray) {
-            trayAbove = true;
-            continue;
-        }
-        if (w == input_ || !IsWindowVisible(w))
-            continue;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(w, &pid);
-        if (pid == GetCurrentProcessId())
-            continue;
-        if (!(GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-            cover = w; // the bar has lost its topmost place
-            break;
-        }
-        if (GetWindowRect(w, &r) && IntersectRect(&overlap, &r, &bar) && !IgnoredCover(w)) {
-            cover = w;
-            break;
-        }
-    }
+    const bool allowFs = revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide);
+    const TopWindowScan top = ScanAboveVisual(bar, tray, allowFs);
     const TrayAction action =
-        GuardTrayTaskbar(visual_, input_, tray, trayOver, trayAbove, trayRect, EdgeZone(), belowTray_, trayHeldUp_, raises_, kGuardTimer, kGuardMs);
+        GuardTrayTaskbar(visual_, input_, tray, trayOver, top.trayAbove, trayRect, EdgeZone(), belowTray_, trayHeldUp_, raises_, kGuardTimer, kGuardMs);
     if (action == TrayAction::Raise) {
-        // Up without the user (an app's button flashing): the bar stays in front.
+        if (!top.ignoredCover)
+            Raise(); // Up without the user (an app's button flashing): the bar stays in front.
+        return;
+    }
+    if (action == TrayAction::Done || top.ignoredCover)
+        return;
+    if (!top.cover && !belowTray_ && (GetWindowLongW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 && AllowRaise(raises_, tray ? tray : visual_)) {
         Raise();
         return;
     }
-    if (action == TrayAction::Done || !cover || !AllowRaise(raises_, cover))
+    if (!top.cover || !AllowRaise(raises_, top.cover))
         return;
     Raise();
-    if (cover != lastCover_) {
+    if (top.cover != lastCover_) {
         wchar_t cls[64] = {};
-        GetClassNameW(cover, cls, 64);
+        GetClassNameW(top.cover, cls, 64);
         Log(L"bar: raised over %s (%s)", cls, why ? why : L"check");
-        lastCover_ = cover;
+        lastCover_ = top.cover;
     }
 }
 

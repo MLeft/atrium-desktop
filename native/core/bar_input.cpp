@@ -1,6 +1,8 @@
 #include "bar.h"
 #include "clock.h"
 #include "localization.h"
+#include "log.h"
+#include "render/capture.h"
 #include "render/ui_font.h"
 #include "shell/task_rules.h"
 #include "ui/surface.h"
@@ -124,6 +126,7 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
         KillTimer(h, kSlideTimer);
         if (tucked_ && !slidOut_) {
             slidOut_ = true;
+            Log(L"bar: hidden (slid out)");
             Relayout(); // hides the windows; the render thread rests
             WatchNear(); // nothing to answer now: let it fall back
         }
@@ -271,8 +274,12 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         const RECT beforeRect = monitor_;
         const float beforeScale = scale_;
         const BarEdge beforeEdge = edge_;
-        Relayout();
-        if (beforeMon && (hmonitor_ != beforeMon || !EqualRect(&monitor_, &beforeRect) || scale_ != beforeScale || edge_ != beforeEdge))
+        if (w == 1)
+            RefreshDisplays();
+        else
+            Relayout();
+        if (beforeMon &&
+            (hmonitor_ != beforeMon || !EqualRect(&monitor_, &beforeRect) || scale_ != beforeScale || edge_ != beforeEdge || settings_.taskbarApps != L"all"))
             GuardStacking(L"display");
         return 0;
     }
@@ -381,11 +388,13 @@ void Bar::EndDrag(bool commit)
         items_.erase(items_.begin() + from);
         items_.insert(items_.begin() + dragInsert_, std::move(t));
         auto shared = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == key; });
-        TaskItem movedItem = std::move(*shared);
-        allItems_.erase(shared);
-        const std::wstring before = dragInsert_ + 1 < int(items_.size()) ? items_[size_t(dragInsert_) + 1].key : L"";
-        auto insertion = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == before; });
-        allItems_.insert(insertion, std::move(movedItem));
+        if (shared != allItems_.end()) {
+            TaskItem movedItem = std::move(*shared);
+            allItems_.erase(shared);
+            const std::wstring before = dragInsert_ + 1 < int(items_.size()) ? items_[size_t(dragInsert_) + 1].key : L"";
+            auto insertion = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == before; });
+            allItems_.insert(insertion, std::move(movedItem));
+        }
     }
     scene_.hoverKey = moved ? key : scene_.hoverKey;
     Relayout(); // the dropped icon slides from the pointer into its slot
@@ -457,16 +466,27 @@ void Bar::WatchPointer()
     POINT p{};
     if (!GetCursorPos(&p))
         return;
+    const int summonPx = RemoteVisible() ? std::max(Px(6, scale_), 6) : std::max(Px(2, scale_), 2);
     if (!revealed_) {
-        if (InEdgeSummonZone(edge_, p, monitor_) && !FullScreenInFront(hmonitor_)) {
+        if (InEdgeSummonZone(edge_, p, monitor_, summonPx) && !BlocksEdgeReveal(hmonitor_)) {
             revealed_ = true;
+            revealedOverGame_ = false;
             leftAt_ = 0;
             UpdateAutoHide();
         }
         return;
     }
+    const bool blocked = BlocksEdgeReveal(hmonitor_);
+    if (revealedOverGame_ && !blocked) {
+        revealedOverGame_ = false;
+    } else if (!revealedOverGame_ && blocked) {
+        revealed_ = false;
+        leftAt_ = 0;
+        UpdateAutoHide();
+        return;
+    }
     const ULONGLONG now = GetTickCount64();
-    if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar) || dragging_ || (keepShown && keepShown()) || now < summonGraceUntil_) {
+    if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar, summonPx) || dragging_ || (keepShown && keepShown()) || now < summonGraceUntil_) {
         leftAt_ = 0;
         return;
     }
@@ -474,6 +494,7 @@ void Bar::WatchPointer()
         leftAt_ = now;
     else if (now - leftAt_ >= kLeaveMs) {
         revealed_ = false;
+        revealedOverGame_ = false;
         leftAt_ = 0;
         UpdateAutoHide();
     }
@@ -601,6 +622,10 @@ std::wstring Bar::TooltipText(const std::wstring& key) const
 
 void Bar::ShowTooltip()
 {
+    if (!visible_ || slidOut_) {
+        HideTooltip();
+        return;
+    }
     const std::wstring& key = scene_.hoverKey;
     const bool audio = settings_.taskbarAppVolume && key == audioFeedbackKey_ && !audioFeedbackText_.empty();
     if (!audio && ShowPreviewFor(key))
@@ -620,7 +645,10 @@ void Bar::ShowTooltip()
         return;
     }
     MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(hmonitor_, &mi);
+    if (!GetMonitorInfoW(hmonitor_, &mi)) {
+        tooltip_->Hide(false);
+        return;
+    }
     const int margin = Px(8, scale_);
     const float maxTextW = std::min(320.f, float(mi.rcWork.right - mi.rcWork.left - 2 * margin) / scale_ - 2 * kTooltipPadX);
     winrt::com_ptr<IDWriteTextFormat> format;
@@ -693,6 +721,10 @@ void Bar::HideTooltip()
 
 void Bar::UpdateTooltips()
 {
+    if (!visible_ || slidOut_) {
+        HideTooltip();
+        return;
+    }
     if (tooltip_->Visible() || previewShown_)
         ShowTooltip(); // e.g. the window count changed while hovering
 }
@@ -701,11 +733,36 @@ void Bar::SetVisible(bool visible)
 {
     const bool changed = visible_ != visible;
     visible_ = visible;
-    if (!visible_)
+    if (!visible_) {
+        UninstallStackingHooks();
+        tracking_ = false;
+        scene_.hoverKey.clear();
+        scene_.pointerX = -1;
+        fileHoverKey_.clear();
+        if (previewShown_) {
+            previewShown_ = false;
+            if (onPreviewClose)
+                onPreviewClose();
+        }
+        HideTooltip();
+        if (tooltip_)
+            tooltip_->Hide(false);
         UpdateCover();
+        if (input_) {
+            KillTimer(input_, kGuardTimer);
+            KillTimer(input_, kCoverTimer);
+            KillTimer(input_, kFileHoverTimer);
+        }
+        coverPending_ = false;
+    } else {
+        InstallStackingHooks();
+        if (input_)
+            SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+    }
     Relayout();
     if (visible_)
         UpdateCover();
+    WatchDisplaysIfNeeded();
     UpdateNearWatch();
     if (changed && onTuckChanged)
         onTuckChanged();

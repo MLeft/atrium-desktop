@@ -77,6 +77,7 @@ Notifications::Notifications(HINSTANCE instance)
             popup_.surface->Hide(false);
         }
     };
+    popup_.surface->onPresented = [this] { OnPopupPresented(); };
     // A press next to the list closes it.
     center_.surface->onDismiss = [this] { center_.surface->Hide(), centerClosed_ = GetTickCount64(); };
 }
@@ -118,6 +119,24 @@ void Notifications::SetRadius(float dip)
 
 int Notifications::Unread() const { return int(std::ranges::count_if(notices_, &Notice::unread)); }
 
+bool Notifications::MarkMessengerRead(Messenger m, DWORD pid)
+{
+    if (m == Messenger::None)
+        return false;
+    bool changed = false;
+    for (Notice& n : notices_) {
+        if (!n.unread || MessengerOfNotice(n.source, n.app, n.appId) != m)
+            continue;
+        if (pid != 0 && n.pid != 0 && n.pid != pid)
+            continue;
+        n.unread = false;
+        changed = true;
+    }
+    if (changed)
+        Changed();
+    return changed;
+}
+
 int Notifications::QuietState() const
 {
     if (dnd_)
@@ -125,13 +144,13 @@ int Notifications::QuietState() const
     QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
     if (FAILED(SHQueryUserNotificationState(&state)))
         return QUNS_ACCEPTS_NOTIFICATIONS;
-    const bool checkFs = state == QUNS_BUSY || state == QUNS_ACCEPTS_NOTIFICATIONS || state == QUNS_APP;
+    const bool ours = state == QUNS_QUIET_TIME && quietIsOurs && quietIsOurs();
+    const bool checkFs = ours || state == QUNS_BUSY || state == QUNS_ACCEPTS_NOTIFICATIONS || state == QUNS_APP;
     const HMONITOR fgMon = checkFs ? MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL) : nullptr;
     const RECT bar = corner_ ? RECT{} : (barRect ? barRect() : (bellRect ? bellRect() : RECT{}));
     const HMONITOR popMon = checkFs ? MonitorFromRect(&bar, MONITOR_DEFAULTTOPRIMARY) : nullptr;
     const bool fs = (fgMon && FullScreenInFront(fgMon)) || (popMon && popMon != fgMon && FullScreenInFront(popMon));
     const bool game = fs && notifyFullscreen_ && ((fgMon && GameInFront(fgMon)) || (popMon && popMon != fgMon && GameInFront(popMon)));
-    const bool ours = state == QUNS_QUIET_TIME && quietIsOurs && quietIsOurs();
     if (notification::AcceptsNotificationPopup(state, ours, fs, notifyFullscreen_, game))
         return QUNS_ACCEPTS_NOTIFICATIONS;
     return (state == QUNS_ACCEPTS_NOTIFICATIONS || state == QUNS_APP) ? int(QUNS_BUSY) : int(state);
@@ -158,6 +177,8 @@ void Notifications::ClearPreparedUpdate()
 {
     std::erase_if(notices_, [](const Notice& n) { return n.source == L"atrium-update"; });
     std::erase_if(popupIds_, [&](uint64_t id) { return std::ranges::none_of(notices_, [&](const Notice& n) { return n.id == id; }); });
+    pendingPresentedUpdateGen_ = 0;
+    acknowledgedUpdateGen_ = 0;
     Changed();
 }
 
@@ -169,8 +190,10 @@ bool Notifications::MergeOrIgnoreDuplicate(Notice& n)
         const bool sameExternal = n.externalId && notification::HasExternalId(*it, n.externalId) && it->source == n.source;
         const bool burst = (!it->pid || !n.pid || it->pid == n.pid) && it->source == n.source && FoldCase(it->appId) == FoldCase(n.appId) && it->app == n.app &&
                            it->title == n.title && n.time - it->time < kMergeMs;
-        if (sameExternal && it->title == n.title && it->body == n.body)
-            return false;
+        if (sameExternal && it->title == n.title && it->body == n.body) {
+            if (!it->popupSuppressed)
+                return false;
+        }
         if (!sameExternal && !burst)
             continue;
         Notice merged = *it;
@@ -195,18 +218,18 @@ bool Notifications::MergeOrIgnoreDuplicate(Notice& n)
     return true;
 }
 
-void Notifications::Post(Notice n, bool silent)
+bool Notifications::Post(Notice n, bool silent)
 {
     if (!n.unread) {
         // The sender reports the notification/conversation read: withdraw matching cards
         // (by externalId for listener toasts, keeping merged cards until every id is gone).
         Withdraw(n);
-        return;
+        return true;
     }
     n.time = GetTickCount64();
     notification::AddExternalId(n, n.externalId);
     if (!MergeOrIgnoreDuplicate(n))
-        return;
+        return true;
     if (!n.id)
         n.id = nextId_++;
     leaving_.erase(n.id); // a card closing just now that the new message continues stays
@@ -217,18 +240,27 @@ void Notifications::Post(Notice n, bool silent)
         // The oldest went: so do their places in a stack held back meanwhile.
         std::erase_if(popupIds_, [&](uint64_t id) { return std::ranges::none_of(notices_, [&](const Notice& o) { return o.id == id; }); });
     }
+    if (n.source == L"atrium-update") {
+        // Advance the update generation before any early return (e.g. panel hold or quiet hours)
+        // so a replacement banner cannot inherit an older release's presentation acknowledgement.
+        ++updateNoticeGen_;
+        pendingPresentedUpdateGen_ = 0;
+    }
     Log(L"notify: posted %llu from %s (%s)", n.id, n.app.c_str(), n.source.c_str());
 
     // The open list shows it right away; otherwise it pops up, unless the user
     // is in a full-screen app, presenting or in quiet hours.
     if (silent || center_.surface->Visible()) {
+        if (center_.surface->Visible())
+            notices_.front().popupSuppressed = false;
         Changed();
-        return;
+        return true;
     }
     if (int quiet = QuietState(); quiet != QUNS_ACCEPTS_NOTIFICATIONS && quiet != QUNS_APP) {
         Log(L"notify: popup suppressed (user notification state %d)", quiet);
+        notices_.front().popupSuppressed = true;
         Changed();
-        return;
+        return false;
     }
     if (auto old = std::ranges::find(popupIds_, n.id); old != popupIds_.end()) {
         ShiftStack(Mode::Popup, size_t(old - popupIds_.begin()), -1);
@@ -241,13 +273,16 @@ void Notifications::Post(Notice n, bool silent)
     const bool wasVisible = popup_.surface->Visible();
     Layout(Mode::Popup);
     if (!popup_.surface->Visible()) {
+        notices_.front().popupSuppressed = true;
         Changed();
-        return;
+        return false;
     }
+    notices_.front().popupSuppressed = false;
     if (wasVisible)
         SetWindowPos(popup_.surface->Hwnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     ArmPopupTimer();
     Changed();
+    return true;
 }
 
 void Notifications::PanelsChanged()
@@ -258,18 +293,35 @@ void Notifications::PanelsChanged()
         Layout(Mode::Center); // also follow primary-display and work-area changes
 }
 
+void Notifications::DismissPopup() { HidePopup(L"game-pause"); }
+
 void Notifications::HidePopup(const wchar_t* why)
 {
+    pendingPresentedUpdateGen_ = 0;
+    bool swept = false;
+    if (!center_.surface->Visible()) {
+        KillTimer(popup_.surface->Hwnd(), kSweepTimer);
+        for (const auto& kv : leaving_) {
+            const uint64_t id = kv.first;
+            std::erase_if(notices_, [id](const Notice& n) { return n.id == id; });
+            swept = true;
+        }
+        leaving_.clear();
+    }
     if (!popup_.surface->Visible()) {
         // Cards held back by an open panel are dropped too (they stay in the list).
         KillTimer(popup_.surface->Hwnd(), kHoldTimer);
         popupIds_.clear();
+        if (swept)
+            Changed();
         return;
     }
     KillTimer(popup_.surface->Hwnd(), kPopupTimer);
     popup_.surface->Hide();
     popupIds_.clear();
     Log(L"notify: popup hidden (%s)", why);
+    if (swept)
+        Changed();
 }
 
 void Notifications::ToggleCenter(bool expand)
@@ -296,6 +348,7 @@ void Notifications::ToggleCenter(bool expand)
 
 void Notifications::Clear()
 {
+    pendingPresentedUpdateGen_ = 0;
     size_t n = notices_.size();
     HidePopup(L"cleared");
     popupIds_.clear();
@@ -317,6 +370,8 @@ void Notifications::Clear()
 
 void Notifications::Remove(uint64_t id)
 {
+    if (std::ranges::any_of(notices_, [&](const Notice& n) { return n.id == id && n.source == L"atrium-update"; }))
+        pendingPresentedUpdateGen_ = 0;
     auto startLeave = [&](View& v) {
         leaving_.try_emplace(id, ClockMs());
         SetTimer(v.surface->Hwnd(), kSweepTimer, UINT(kLeaveMs + 20), nullptr);
@@ -649,6 +704,20 @@ void Notifications::ArmPopupTimer()
     }
     if (popup_.surface->Visible() && !popup_.tracking)
         SetTimer(popup_.surface->Hwnd(), kPopupTimer, UINT(timeout_ * 1000), nullptr);
+}
+
+void Notifications::OnPopupPresented()
+{
+    const uint64_t gen = std::exchange(pendingPresentedUpdateGen_, 0);
+    if (gen == 0 || gen != updateNoticeGen_ || acknowledgedUpdateGen_ == gen)
+        return;
+    const auto it = std::ranges::find_if(notices_, [this](const Notice& n) { return n.source == L"atrium-update" && !leaving_.contains(n.id); });
+    if (it == notices_.end())
+        return;
+    it->popupSuppressed = false;
+    acknowledgedUpdateGen_ = gen;
+    if (onUpdatePopupShown)
+        onUpdatePopupShown();
 }
 
 void Notifications::OnPopupTimer()

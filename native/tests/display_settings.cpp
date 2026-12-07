@@ -525,6 +525,10 @@ TEST(DisplaySettingsTest, FullscreenCoverage)
         << "captioned maximized window bounded by work area is not fullscreen";
     EXPECT_TRUE(IsFullscreenWindowBounds(screen, screen, screen, work, WS_OVERLAPPEDWINDOW | WS_MAXIMIZE, true))
         << "window extending past reduced work area with full extended frame is fullscreen";
+    EXPECT_FALSE(IsFullscreenWindowBounds(screen, screen, screen, screen, WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE, true))
+        << "maximized custom-chrome app (e.g. Word OpusApp without WS_CAPTION) with full work area is not fullscreen (#326)";
+    EXPECT_FALSE(IsFullscreenWindowBounds(padded, work, screen, work, WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE, true))
+        << "maximized custom-chrome app bounded by work area is not fullscreen (#326)";
     EXPECT_FALSE(IsFullscreenWindowBounds(normal.frame, normal.frame, screen, work, WS_OVERLAPPEDWINDOW, false)) << "normal window does not cover monitor";
 
     const RECT left{0, 0, 960, 1080};
@@ -571,6 +575,11 @@ TEST(DisplaySettingsTest, FullscreenCoverage)
                 AtDisplayEdge(BarEdge::Left, {3, 540}, screen, 4) && AtDisplayEdge(BarEdge::Left, {15, 540}, screen, 16) &&
                 AtDisplayEdge(BarEdge::Right, {1916, 540}, screen, 4) && AtDisplayEdge(BarEdge::Right, {1904, 540}, screen, 16))
         << "explicit edge margins work across all four screen edges";
+
+    EXPECT_GE(FollowEdgeMargin(false, true, 1.0f), 6);
+    EXPECT_GE(FollowEdgeMargin(false, true, 2.0f), 12);
+    EXPECT_GE(FollowEdgeMargin(true, true, 1.0f), 12);
+    EXPECT_GE(FollowEdgeMargin(true, true, 2.0f), 24);
 }
 
 TEST(DisplaySettingsTest, TaskbarReshowGuard)
@@ -658,7 +667,7 @@ TEST(DisplaySettingsTest, NotificationQuietState)
             const bool opt = (mask & 4) != 0;
             const bool game = (mask & 8) != 0;
             const bool allowFs = !fs || (opt && !game);
-            const bool expected = (s == QUNS_QUIET_TIME && ours) || ((s == QUNS_ACCEPTS_NOTIFICATIONS || s == QUNS_APP || s == QUNS_BUSY) && allowFs);
+            const bool expected = ((s == QUNS_QUIET_TIME && ours) || s == QUNS_ACCEPTS_NOTIFICATIONS || s == QUNS_APP || s == QUNS_BUSY) && allowFs;
             EXPECT_EQ(notification::AcceptsNotificationPopup(s, ours, fs, opt, game), expected) << "notification quiet-state decision matches rule";
         }
     }
@@ -794,6 +803,78 @@ TEST(DisplaySettingsTest, WidgetStackingMinimize)
     EXPECT_TRUE(p.after == chrome.hwnd && p.aboveDesktop == std::vector<HWND>{chrome.hwnd}) << "hidden topmost window ends the candidates";
 }
 
+TEST(DisplaySettingsTest, WidgetRestackFilteringAndNoOpOrder)
+{
+    const RECT mon1{0, 0, 2560, 1440};
+    const StackWindow bar = MakeStackWin(1, L"AtriumBar", mon1, false, true);
+    StackWindow notepad = MakeStackWin(2, L"Notepad", mon1);
+    StackWindow popup = MakeStackWin(3, L"Microsoft.UI.Content.PopupWindowSiteBridge", mon1);
+    popup.owned = true;
+    StackWindow widget = MakeStackWin(4, L"AtriumSurface", mon1);
+    widget.widget = true;
+    StackWindow progman = MakeStackWin(5, L"Progman", mon1, false);
+    StackWindow sentinel{reinterpret_cast<HWND>(6), L"AtriumWidgetsLayerHelper", {}};
+    progman.hasDefView = sentinel.sentinel = true;
+
+    // #325: transient owned popups, tool windows, topmost windows, click-through layers, and Atrium's own windows do not retrigger Restack on
+    // SHOW/HIDE/UNCLOAKED.
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, true, false)) << "owned WinUI popup SHOW must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_HIDE, false, false, true, false, false)) << "tool window HIDE must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_UNCLOAKED, false, true, false, false, false))
+        << "topmost window UNCLOAKED must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, false, true))
+        << "click-through overlay SHOW must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, true, false, false, false, false)) << "our own window SHOW ignored";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, false, false)) << "top-level app window SHOW triggers restack";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_CLOAKED, false, false, false, false, false)) << "top-level app window CLOAKED triggers restack";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, true, false, false, true))
+        << "toolwindow SHOW while in show-desktop triggers restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, false, true, true))
+        << "click-through layer SHOW in show-desktop still ignored";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_SYSTEM_FOREGROUND, false, false, false, true, false)) << "foreground switch still triggers restack";
+
+    // alreadyOrdered avoids redundant SetWindowPos churn when widgets already sit directly above Progman.
+    const auto ordered = ComputeWidgetStackPlan({bar, notepad, popup, widget, progman, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_TRUE(ordered.alreadyOrdered && ordered.sentinelAtBottom) << "widgets between apps/popups and Progman need no restack";
+
+    const auto aboveApp = ComputeWidgetStackPlan({bar, widget, notepad, progman, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_FALSE(aboveApp.alreadyOrdered) << "widget above app requires restack";
+
+    const auto belowDesktop = ComputeWidgetStackPlan({bar, notepad, progman, widget, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_FALSE(belowDesktop.alreadyOrdered) << "widget below Progman requires restack";
+
+    StackWindow topmostWidget = widget;
+    topmostWidget.topmost = true;
+    const auto wrongTopmost = ComputeWidgetStackPlan({bar, notepad, topmostWidget, progman, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_FALSE(wrongTopmost.alreadyOrdered) << "topmost widget during normal mode requires restack";
+}
+
+TEST(DisplaySettingsTest, WidgetLocationSettingsRoundTrip)
+{
+    Settings defaults, parsed;
+    EXPECT_EQ(defaults.widgetLocationMode, L"auto") << "widgetLocationMode defaults to auto";
+    EXPECT_TRUE(Settings::FromJson(LR"({})", Settings{}, parsed) && parsed.widgetLocationMode == L"auto" && parsed.widgetLocationCity.empty())
+        << "empty JSON keeps auto location default";
+
+    Settings manual;
+    manual.widgetLocationMode = L"manual";
+    manual.widgetLocationCountry = L"China";
+    manual.widgetLocationRegion = L"Jiangsu";
+    manual.widgetLocationCity = L"Nanjing";
+    manual.widgetLocationCoords = L"32.0603,118.7969";
+    manual.widgetLocationTimezone = L"China Standard Time";
+    ASSERT_TRUE(Settings::FromJson(manual.ToJson(), Settings{}, parsed)) << "manual location JSON parses";
+    EXPECT_EQ(parsed.widgetLocationMode, L"manual");
+    EXPECT_EQ(parsed.widgetLocationCountry, L"China");
+    EXPECT_EQ(parsed.widgetLocationRegion, L"Jiangsu");
+    EXPECT_EQ(parsed.widgetLocationCity, L"Nanjing");
+    EXPECT_EQ(parsed.widgetLocationCoords, L"32.0603,118.7969");
+    EXPECT_EQ(parsed.widgetLocationTimezone, L"China Standard Time");
+
+    EXPECT_TRUE(Settings::FromJson(LR"({"widgetLocationMode":"__bad__"})", manual, parsed) && parsed.widgetLocationMode == L"auto")
+        << "unknown widgetLocationMode resets to auto";
+}
+
 TEST(DisplaySettingsTest, NotificationWithdrawAndMerge)
 {
     Settings defaults;
@@ -828,6 +909,66 @@ TEST(DisplaySettingsTest, NotificationWithdrawAndMerge)
     Notice wechat{0, L"wechat", L"", L"", L"Bob", L"", L"", 0, {}, 0, 1, true};
     Notice wechatWithdraw{0, L"wechat", L"", L"", L"Bob", L"", L"", 0, {}, 0, 1, false};
     EXPECT_TRUE(notification::WithdrawNotice(wechat, wechatWithdraw)) << "title-based withdraw still removes matching card";
+}
+
+TEST(DisplaySettingsTest, EdgeSummonAndRevealThickness)
+{
+    const RECT mon{0, 0, 1920, 1080};
+    const RECT negMon{-1920, 0, 0, 1080};
+    // Summon strip across all four edges for thickness = 2 and thickness = 6 (remote auto-hide reveal).
+    for (const RECT& m : {mon, negMon}) {
+        const LONG midX = (m.left + m.right) / 2;
+        const LONG midY = (m.top + m.bottom) / 2;
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 2}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 3}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 6}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 7}, m, 6));
+
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 1}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 2}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 5}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 6}, m, 6));
+
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 1, midY}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 2, midY}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 5, midY}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 6, midY}, m, 6));
+
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 2, midY}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 3, midY}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 6, midY}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 7, midY}, m, 6));
+    }
+
+    const RECT win{660, 990, 1260, 1070};
+    const D2D1_RECT_F bar{20.f, 10.f, 580.f, 70.f};
+    EXPECT_FALSE(InEdgeRevealZone(BarEdge::Bottom, POINT{100, 1074}, win, mon, bar, 2)) << "2px edge reveal zone rejects 6px-deep edge point outside bar span";
+    EXPECT_TRUE(InEdgeRevealZone(BarEdge::Bottom, POINT{100, 1074}, win, mon, bar, 6))
+        << "6px edge reveal zone accepts 6px-deep edge point across full monitor edge";
+    EXPECT_FALSE(InEdgeRevealZone(BarEdge::Bottom, POINT{100, 1073}, win, mon, bar, 6)) << "6px edge reveal zone rejects 7px-deep point outside bar span";
+    EXPECT_TRUE(InEdgeRevealZone(BarEdge::Bottom, POINT{960, 1030}, win, mon, bar, 2));
+    EXPECT_TRUE(InEdgeRevealZone(BarEdge::Bottom, POINT{960, 1030}, win, mon, bar, 6));
+}
+
+TEST(DisplaySettingsTest, IgnoreTopmostOverlayWindowPolicy)
+{
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"#32768", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"tooltips_class32", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Shell_SecondaryTrayWnd", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Progman", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"WorkerW", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"CustomOverlay", 0, WS_EX_TRANSPARENT | WS_EX_LAYERED, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"QtPopup", WS_POPUP | WS_BORDER, WS_EX_TOOLWINDOW, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"ImePopup", WS_POPUP, WS_EX_NOACTIVATE, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, true, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"TrayMenu", WS_POPUP, 0, false, true));
+
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, true, false, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"ChatGptOverlay", WS_POPUP, WS_EX_TOOLWINDOW, true, false, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, false, false));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomDialog", WS_POPUP | WS_CAPTION, WS_EX_TOOLWINDOW, true, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomApp", WS_POPUP, WS_EX_APPWINDOW | WS_EX_TOOLWINDOW, true, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"SnippingOverlay", WS_OVERLAPPEDWINDOW, WS_EX_TOPMOST, true, true));
 }
 
 } // namespace

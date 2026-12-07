@@ -29,9 +29,12 @@ struct AppMenuEnv {
     std::function<void(const wchar_t* page)> openSettings;
     std::function<bool()> barOn;
     std::function<bool()> widgetsOn;
+    std::function<bool()> stageOn;
     std::function<void(bool)> setBar;
     std::function<void(bool)> setWidgets;
     std::function<void(bool)> setStage;
+    std::function<bool()> pausedForGame;
+    std::function<void()> resumeFromGamePause;
 };
 
 struct AppMenuTarget {

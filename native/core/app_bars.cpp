@@ -17,6 +17,7 @@
 #include "shell/desktop_agent_client.h"
 #include "shell/displays.h"
 #include "shell/feishu_source.h"
+#include "shell/game_pause.h"
 #include "shell/games.h"
 #include "shell/ime_status.h"
 #include "shell/messengers.h"
@@ -77,7 +78,7 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
 {
     const bool toasts = s.notifyListener || s.notifyQQ;
     if (s.bar && toasts && !g_app.listener)
-        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE);
+        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE, WM_LISTENER_ACCESS);
     else if (!(s.bar && toasts) && g_app.listener)
         g_app.listener.reset();
     if (g_app.listener)
@@ -92,9 +93,13 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
         g_app.wechat->SetPostCards(s.notifyWeChat);
         g_app.wechat->SetReadDb(s.wechatReadDb);
     }
-    if (badgesChanged && g_app.tasks && g_app.bar) {
-        const std::vector<TaskItem> items = BarItems();
-        ForBars([&](Bar& bar) { bar.SetItems(items); });
+    if (badgesChanged) {
+        if (!s.barBadges)
+            g_app.messengerBadges.ClearAll();
+        if (g_app.tasks && g_app.bar) {
+            const std::vector<TaskItem> items = BarItems();
+            ForBars([&](Bar& bar) { bar.SetItems(items); });
+        }
     }
     if (s.bar && s.notifyFeishu && !g_app.feishu)
         g_app.feishu = std::make_unique<FeishuSource>(g_app.host, WM_NOTICE);
@@ -109,17 +114,27 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     g_app.widgets->SetMonitor(desktop);
     g_app.widgets->SetOnRight(s.widgetsOnRight);
     SetUserGames(s.stageExcluded);
-    g_app.stage->ApplySettings(s, displays);
+    Settings stageSettings = s;
+    stageSettings.stageManager = g_app.userSettings.stageManager;
+    g_app.stage->ApplySettings(stageSettings, displays, g_app.gamePause.paused);
     g_app.widgets->SetStageSide(g_app.stage->StageSideOnMonitor(desktop));
     const GenieTiming gt = GenieTimingForSpeed(s.genieSpeed);
     g_app.genie->SetTiming(gt.flightMs, gt.dissolveMs);
     g_app.genie->SetEnabled(s.genieMinimize && s.bar);
     g_app.preview->SetPeek(s.windowPeek);
-    g_app.control->SetStage(s.stageManager, s.stageOnRight);
+    g_app.control->SetStage(g_app.userSettings.stageManager, s.stageOnRight);
     g_app.control->SetModules(s.controlModules);
     g_app.widgets->SetMaterial(s.widgetMaterial == L"dusk"  ? WidgetMaterial::Dusk :
                                s.widgetMaterial == L"color" ? WidgetMaterial::Color :
                                                               WidgetMaterial::Glass);
+    WidgetLocationConfig widgetLoc;
+    widgetLoc.manual = s.widgetLocationMode == L"manual";
+    widgetLoc.country = s.widgetLocationCountry;
+    widgetLoc.region = s.widgetLocationRegion;
+    widgetLoc.city = s.widgetLocationCity;
+    widgetLoc.coords = s.widgetLocationCoords;
+    widgetLoc.timezone = s.widgetLocationTimezone;
+    g_app.widgets->SetLocation(widgetLoc);
     g_app.widgets->SetEnabled(s.widgets);
     g_app.widgetsOn = s.widgets;
 
@@ -209,6 +224,7 @@ void OpenKeptApp(const PinnedApp& app)
         req.target = app.aumid;
         req.kind = LaunchTargetKind::AppUserModelId;
     }
+    req.preferExplorerShell = !req.target.empty() && (req.kind != LaunchTargetKind::AppUserModelId || req.parameters.empty());
     ShellLaunchAsync(std::move(req));
 }
 
@@ -245,25 +261,128 @@ std::string Utf8(const std::wstring& w)
     return out;
 }
 
-} // namespace
-
-void ApplyShellSettings(const Settings& s)
+void CALLBACK GameProcessExited(PVOID context, BOOLEAN)
 {
-    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost && g_app.shellReady);
-    if (g_app.chrome) {
-        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
-        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar && g_app.shellReady);
-        g_app.chrome->SetBannersHidden(s.bar && s.hideBanners);
-        if ((s.bar && (s.hideTaskbar || s.hideBanners)) || s.trayHost)
-            EnsureGuard(g_app.guard);
-    }
+    if (auto* host = static_cast<HWND>(context))
+        PostMessageW(host, WM_GAME_WATCH, 0, 0);
 }
 
-// Applies settings to the bar and the task model.
-void ApplySettings(const Settings& s)
+void WatchGameProcess(std::uint32_t pid)
 {
-    if (SetLanguage(s.language) && g_app.widgets)
-        g_app.widgets->ReloadLanguage();
+    if (pid == 0) {
+        ClearGamePauseWatch();
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (g_app.gameWatchPid != pid || !g_app.gameProcess) {
+        if (!ShouldAttemptGameProcessOpen(g_app.gameWatchPoll, g_app.gameWatchPid, g_app.gameProcess != nullptr, pid))
+            return;
+        ClearGamePauseWatch();
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+        if (!h) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_ACCESS_DENIED) {
+                g_app.gameWatchPoll.deniedPid = pid;
+                g_app.gameWatchPoll.lastPollAt = now;
+            }
+            Log(L"game-pause: cannot open pid %lu for wait (err=%lu); polling on timer", static_cast<unsigned long>(pid), err);
+            return;
+        }
+        g_app.gameWatchPid = pid;
+        g_app.gameProcess = h;
+    }
+    if (!ShouldAttemptGameWaitRegister(g_app.gameWatchPoll, g_app.gameWatchPid, g_app.gameProcess != nullptr, g_app.gameWait != nullptr, pid, now))
+        return;
+    if (!RegisterWaitForSingleObject(&g_app.gameWait, g_app.gameProcess, GameProcessExited, g_app.host, INFINITE, WT_EXECUTEONLYONCE)) {
+        g_app.gameWatchPoll.waitFailedPid = pid;
+        g_app.gameWatchPoll.lastWaitRetryAt = now;
+        Log(L"game-pause: RegisterWaitForSingleObject failed for pid %lu (err=%lu); retaining handle for polling", static_cast<unsigned long>(pid),
+            GetLastError());
+        return;
+    }
+    g_app.gameWatchPoll.waitFailedPid = 0;
+    g_app.gameWatchPoll.lastWaitRetryAt = 0;
+}
+
+std::vector<HWND> CollectTrackedWindows()
+{
+    std::vector<HWND> windows;
+    if (!g_app.tasks)
+        return windows;
+    for (const TaskItem& item : g_app.tasks->Snapshot(true))
+        windows.insert(windows.end(), item.windows.begin(), item.windows.end());
+    return windows;
+}
+
+GamePauseStep StepAndWatchGamePause(bool manualResume, bool fromTimer)
+{
+    const bool enabled = g_app.userSettings.pauseDuringGames;
+    const ULONGLONG now = GetTickCount64();
+    bool watchedAlive = false;
+    if (g_app.gamePause.gamePid != 0) {
+        if (ShouldPollGamePidLiveness(g_app.gameWatchPoll, g_app.gamePause.gamePid, g_app.gameProcess != nullptr, fromTimer, manualResume, now)) {
+            if (g_app.gameWatchPoll.deniedPid == g_app.gamePause.gamePid)
+                g_app.gameWatchPoll.lastPollAt = now;
+            watchedAlive = IsProcessAlive(g_app.gamePause.gamePid, g_app.gameProcess);
+        } else {
+            watchedAlive = true;
+        }
+    }
+    const bool skipScan = g_app.gamePause.paused && !manualResume && watchedAlive;
+    const std::uint32_t detectedPid = (enabled && !skipScan) ? FindRunningGamePid(CollectTrackedWindows()) : 0;
+    const GamePauseStep step = StepGamePause(g_app.gamePause, enabled, detectedPid, watchedAlive, manualResume);
+    if (step.watchProcess)
+        WatchGameProcess(step.watchPid);
+    else
+        ClearGamePauseWatch();
+    return step;
+}
+
+void PrepareForGamePauseTransition()
+{
+    CloseBarPopups();
+    if (g_app.notes)
+        g_app.notes->DismissPopup();
+    if (g_app.winKey)
+        g_app.winKey->SetStartMenuOpen(false);
+}
+
+struct ScopedFlag {
+    bool& flag;
+    bool active = false;
+    explicit ScopedFlag(bool& f) : flag(f), active(!f)
+    {
+        if (active)
+            flag = true;
+    }
+    ~ScopedFlag()
+    {
+        if (active)
+            flag = false;
+    }
+    ScopedFlag(const ScopedFlag&) = delete;
+    ScopedFlag& operator=(const ScopedFlag&) = delete;
+};
+
+void FinishGamePauseResume()
+{
+    UpdateStatus();
+    if (g_app.tasks && g_app.bar) {
+        const std::vector<TaskItem> items = BarItems();
+        ForBars([&](Bar& bar) { bar.SetItems(items); });
+    }
+    if (g_app.host)
+        PostMessageW(g_app.host, WM_UPDATE_READY, 0, 0);
+}
+
+void ApplyEffectiveSettings(const Settings& s, bool refreshDisplays)
+{
+    if (SetLanguage(s.language)) {
+        if (g_app.widgets)
+            g_app.widgets->ReloadLanguage();
+        if (g_app.menuBar)
+            g_app.menuBar->ReloadLanguage();
+    }
     ApplyImeSettings(s);
     const bool badgesChanged = g_app.displaySettings.barBadges != s.barBadges;
     g_app.desktopDisplay = s.desktopDisplay;
@@ -281,9 +400,23 @@ void ApplySettings(const Settings& s)
     g_app.tasks->SetPins(s.pins.value_or(std::vector<PinnedApp>{}));
     g_app.tasks->SetShowRunning(s.showRunning);
     ApplyDesktopAndSystemSettings(s);
-    SyncDisplayBars(s);
-    if (g_app.menuBar)
+    SyncDisplayBars(s, refreshDisplays);
+    if (g_app.menuBar) {
+        WeatherLocationOverride weatherLoc;
+        weatherLoc.manual = s.widgetLocationMode == L"manual";
+        weatherLoc.country = s.widgetLocationCountry;
+        weatherLoc.region = s.widgetLocationRegion;
+        weatherLoc.city = s.widgetLocationCity;
+        double lat = 0, lon = 0;
+        if (ParseWeatherCoords(s.widgetLocationCoords, lat, lon)) {
+            weatherLoc.lat = lat;
+            weatherLoc.lon = lon;
+        }
+        g_app.menuBar->SetWeatherLocation(weatherLoc);
+        if (refreshDisplays)
+            g_app.menuBar->RefreshDisplays();
         g_app.menuBar->Apply(s.menuBar, ParseMenuBarStyle(s.menuBarStyle), s.menuBarItems, s.menuBarApps);
+    }
     if (g_app.barOn != s.bar) {
         g_app.barOn = s.bar;
         if (!s.bar)
@@ -291,6 +424,104 @@ void ApplySettings(const Settings& s)
         ForBars([&](Bar& bar) { bar.SetVisible(s.bar); });
         Log(L"modules: bar %s", s.bar ? L"on" : L"off");
     }
+    if (refreshDisplays)
+        UpdateDesktopMonitor(true);
+}
+
+} // namespace
+
+void ClearGamePauseWatch()
+{
+    if (g_app.gameWait) {
+        UnregisterWaitEx(g_app.gameWait, INVALID_HANDLE_VALUE);
+        g_app.gameWait = nullptr;
+    }
+    if (g_app.gameProcess) {
+        CloseHandle(g_app.gameProcess);
+        g_app.gameProcess = nullptr;
+    }
+    g_app.gameWatchPid = 0;
+    g_app.gameWatchPoll = {};
+}
+
+void SyncGamePause(bool manualResume, bool fromTimer)
+{
+    if (!g_app.displaysReady || g_app.gamePauseUpdating)
+        return;
+    if (!manualResume && !g_app.userSettings.pauseDuringGames && !g_app.gamePause.paused && !g_app.gamePause.manualResumePending &&
+        g_app.gamePause.gamePid == 0)
+        return;
+
+    const GamePauseStep step = StepAndWatchGamePause(manualResume, fromTimer);
+    if (step.action == GamePauseAction::None)
+        return;
+
+    ScopedFlag updating(g_app.gamePauseUpdating);
+    if (step.action == GamePauseAction::EnterPause) {
+        Log(L"game-pause: pausing Atrium for game pid %lu", static_cast<unsigned long>(g_app.gamePause.gamePid));
+        PrepareForGamePauseTransition();
+        ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), false);
+    } else {
+        const bool refresh = g_app.displayChangedWhilePaused;
+        g_app.displayChangedWhilePaused = false;
+        Log(L"game-pause: resuming Atrium%s", manualResume ? L" (manual)" : L" (game exited)");
+        ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), refresh);
+        FinishGamePauseResume();
+    }
+}
+
+void ResumeFromGamePause() { SyncGamePause(true); }
+
+void ApplyShellSettings(const Settings& s)
+{
+    const bool wantTrayHost = s.trayHost && g_app.shellReady;
+    const bool wantHideTaskbar = s.bar && s.hideTaskbar && g_app.shellReady;
+    const ShellTrayHostOrder trayOrder = PlanShellTrayHostOrder(wantTrayHost);
+    const bool hadActiveOrUnconfirmedHost = g_app.tray && (g_app.tray->Hosting() || !g_app.tray->HostingSynced(false));
+    TrayStopHandoffDecision handoff{};
+    if (trayOrder.stopBeforeChrome) {
+        ApplyTrayHostSetting(g_app.tray.get(), false);
+        const bool traySyncedOff = !g_app.tray || g_app.tray->HostingSynced(false);
+        handoff = EvaluateTrayStopHandoff(g_app.trayStopHandoff, wantTrayHost, wantHideTaskbar, traySyncedOff, hadActiveOrUnconfirmedHost, GetTickCount64());
+        if (handoff.justTimedOut)
+            Log(L"tray host: timed out waiting for desktop agent stop; continuing low-frequency retries");
+    } else {
+        EvaluateTrayStopHandoff(g_app.trayStopHandoff, wantTrayHost, wantHideTaskbar, true, false, GetTickCount64());
+    }
+    if (g_app.chrome) {
+        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
+        if (wantHideTaskbar || handoff.allowShowTaskbar)
+            g_app.chrome->SetTaskbarHidden(wantHideTaskbar);
+        const bool hideBanners = s.bar && s.hideBanners && g_app.listener && g_app.listener->AccessAllowed();
+        g_app.chrome->SetBannersHidden(hideBanners);
+        if ((s.bar && (s.hideTaskbar || hideBanners)) || s.trayHost)
+            EnsureGuard(g_app.guard);
+    }
+    if (g_app.host && handoff.refreshTrayIcon)
+        AddTrayIcon();
+    if (trayOrder.startAfterChrome)
+        ApplyTrayHostSetting(g_app.tray.get(), true);
+}
+
+// Applies settings to the bar and the task model.
+void ApplySettings(const Settings& s)
+{
+    ScopedFlag updating(g_app.gamePauseUpdating);
+    g_app.userSettings = s;
+    SetUserGames(s.stageExcluded);
+    const GamePauseStep step = StepAndWatchGamePause(false, false);
+    if (step.action == GamePauseAction::EnterPause) {
+        Log(L"game-pause: pausing Atrium for game pid %lu", static_cast<unsigned long>(g_app.gamePause.gamePid));
+        PrepareForGamePauseTransition();
+    } else if (step.action == GamePauseAction::ExitPause) {
+        Log(L"game-pause: resuming Atrium (settings)");
+    }
+    const bool refresh = !g_app.gamePause.paused && g_app.displayChangedWhilePaused;
+    if (!g_app.gamePause.paused)
+        g_app.displayChangedWhilePaused = false;
+    ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), refresh);
+    if (step.action == GamePauseAction::ExitPause)
+        FinishGamePauseResume();
 }
 
 // A popup of the bar's is open: the notification cards keep clear of it.
@@ -379,6 +610,61 @@ void ConfigureBar(Bar& bar)
     bar.onDropLayoutChanged = [] { SyncDesktopDropBars(); };
 }
 
+int WeChatBadgeForWindows(const std::vector<HWND>& windows, const std::vector<DWORD>& otherWeChatPids, bool wechatLive, int wechatUnread)
+{
+    std::vector<DWORD> pids;
+    for (HWND hw : windows) {
+        DWORD pid = 0;
+        if (GetWindowThreadProcessId(hw, &pid) && pid != 0 && std::ranges::find(pids, pid) == pids.end())
+            pids.push_back(pid);
+    }
+    int total = 0;
+    std::set<DWORD> summed;
+    for (DWORD pid : pids) {
+        summed.insert(pid);
+        total += (g_app.wechat && g_app.wechat->ReadingPid(pid)) ? g_app.wechat->UnreadForPid(pid) : g_app.messengerBadges.ExactCount(Messenger::WeChat, pid);
+    }
+    auto unclaimed = [&](DWORD pid) { return pid != 0 && !summed.contains(pid) && std::ranges::find(otherWeChatPids, pid) == otherWeChatPids.end(); };
+    if (g_app.wechat) {
+        for (const auto& [pid, cnt] : g_app.wechat->UnreadSnapshot())
+            if (unclaimed(pid) && summed.insert(pid).second)
+                total += cnt;
+    } else if (pids.empty() && wechatLive) {
+        total += wechatUnread;
+    }
+    for (DWORD pid : g_app.messengerBadges.Pids(Messenger::WeChat))
+        if (unclaimed(pid) && summed.insert(pid).second && !(g_app.wechat && g_app.wechat->ReadingPid(pid)))
+            total += g_app.messengerBadges.ExactCount(Messenger::WeChat, pid);
+    return total + g_app.messengerBadges.ExactCount(Messenger::WeChat, 0);
+}
+
+void ApplyBarItemStatus(TaskItem& t, Messenger messenger, const std::wstring& exe, const std::vector<std::wstring>& flashing, bool badgesOn, bool wechatLive,
+                        int wechatUnread, const std::vector<DWORD>& allWeChatItemPids)
+{
+    if (!t.attention && !flashing.empty()) {
+        if (!exe.empty())
+            t.attention = std::ranges::find(flashing, exe) != flashing.end();
+        else if (messenger != Messenger::None)
+            t.attention = std::ranges::any_of(flashing, [messenger](const std::wstring& f) { return MessengerOfProgram(f) == messenger; });
+    }
+    if (!badgesOn || messenger == Messenger::None)
+        return;
+    int msgBadge = 0;
+    if (messenger != Messenger::WeChat) {
+        msgBadge = g_app.messengerBadges.Count(messenger);
+    } else {
+        std::vector<DWORD> otherPids = allWeChatItemPids;
+        for (HWND hw : t.windows) {
+            DWORD pid = 0;
+            if (GetWindowThreadProcessId(hw, &pid) && pid != 0)
+                std::erase(otherPids, pid);
+        }
+        msgBadge = WeChatBadgeForWindows(t.windows, otherPids, wechatLive, wechatUnread);
+    }
+    if (msgBadge > 0)
+        t.badge = std::max(t.badge, msgBadge);
+}
+
 // The bar's items, lit for attention also where an app's tray icon flashes (QQ and WeChat flash
 // theirs for a new message while they sit in the tray, with no window to flash).
 std::vector<TaskItem> BarItems()
@@ -390,26 +676,31 @@ std::vector<TaskItem> BarItems()
             t.badge = 0;
     }
     const std::vector<std::wstring> flashing = g_app.tray ? g_app.tray->Flashing() : std::vector<std::wstring>{};
-    const int wechatUnread = (badgesOn && g_app.wechat) ? g_app.wechat->Unread() : 0;
-    if (flashing.empty() && wechatUnread <= 0)
+    const bool wechatLive = badgesOn && g_app.wechat && g_app.wechat->Reading();
+    const int wechatUnread = wechatLive ? g_app.wechat->Unread() : 0;
+    const bool anyMessengerBadges =
+        badgesOn &&
+        (wechatUnread > 0 || std::ranges::any_of(std::array{Messenger::WeChat, Messenger::QQ, Messenger::Feishu, Messenger::WeCom, Messenger::DingTalk},
+                                                 [](Messenger m) { return g_app.messengerBadges.Count(m) > 0; }));
+    if (flashing.empty() && !anyMessengerBadges)
         return items;
-    for (TaskItem& t : items) {
-        const bool needFlash = !t.attention && !flashing.empty();
-        const bool needWeChat = wechatUnread > 0;
-        if (!needFlash && !needWeChat)
-            continue;
-        const PinnedApp pin = g_app.tasks->PinFor(t.key);
+    std::vector<DWORD> allWeChatItemPids;
+    std::vector<std::pair<Messenger, std::wstring>> itemMeta;
+    itemMeta.reserve(items.size());
+    for (const TaskItem& t : items) {
         std::wstring exe;
-        const Messenger messenger = ItemMessenger(t, pin, exe);
-        if (needFlash) {
-            if (!exe.empty())
-                t.attention = std::ranges::find(flashing, exe) != flashing.end();
-            else if (messenger != Messenger::None)
-                t.attention = std::ranges::any_of(flashing, [messenger](const std::wstring& f) { return MessengerOfProgram(f) == messenger; });
+        const Messenger messenger = ItemMessenger(t, g_app.tasks->PinFor(t.key), exe);
+        if (messenger == Messenger::WeChat) {
+            for (HWND hw : t.windows) {
+                DWORD pid = 0;
+                if (GetWindowThreadProcessId(hw, &pid) && pid != 0 && std::ranges::find(allWeChatItemPids, pid) == allWeChatItemPids.end())
+                    allWeChatItemPids.push_back(pid);
+            }
         }
-        if (needWeChat && messenger == Messenger::WeChat)
-            t.badge = std::max(t.badge, wechatUnread);
+        itemMeta.emplace_back(messenger, std::move(exe));
     }
+    for (size_t i = 0; i < items.size(); ++i)
+        ApplyBarItemStatus(items[i], itemMeta[i].first, itemMeta[i].second, flashing, badgesOn, wechatLive, wechatUnread, allWeChatItemPids);
     return items;
 }
 
@@ -553,6 +844,10 @@ void InitializeMenuBar(HINSTANCE instance)
         ShellLaunchAsync(std::move(req));
     };
     bar.onIme = ToggleIme;
+    bar.keepShown = [] {
+        return g_app.control->Visible() || g_app.calendar->Visible() ||
+               (g_app.trayPanel && (g_app.trayPanel->Visible() || g_app.trayPanel->MenuSessionActive())) || g_app.menu->Visible();
+    };
     bar.SetStatus(g_app.lastStatus);
 }
 

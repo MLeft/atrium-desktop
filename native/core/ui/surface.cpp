@@ -373,6 +373,10 @@ LRESULT CALLBACK Surface::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_ERASEBKGND: return 1;
     case WM_DPICHANGED:
+        if (self->applyingPlacement_) {
+            self->scale_ = PopupScale(self->rect_);
+            return 0;
+        }
         self->Place(self->rect_);
         self->PublishPanel();
         self->Invalidate();
@@ -408,8 +412,11 @@ void Surface::ApplyPlacement(bool keepZOrder)
             return;
         if (!EqualRect(&nativeWindow_, &targetMonitor)) {
             nativeWindow_ = targetMonitor;
+            presentedWindow_ = {};
+            const bool prevApplying = std::exchange(applyingPlacement_, true);
             SetWindowPos(hwnd_, nullptr, nativeWindow_.left, nativeWindow_.top, nativeWindow_.right - nativeWindow_.left,
                          nativeWindow_.bottom - nativeWindow_.top, SWP_NOACTIVATE | SWP_NOZORDER);
+            applyingPlacement_ = prevApplying;
             inputRegion_ = {};
         }
         // The host has no full-screen bitmap. Its region admits only the
@@ -427,7 +434,7 @@ void Surface::ApplyPlacement(bool keepZOrder)
         }
         return;
     }
-    const bool noZOrder = keepZOrder && visible_;
+    const bool noZOrder = keepZOrder;
     const UINT flags = SWP_NOACTIVATE | (noZOrder ? SWP_NOZORDER : 0u);
     SetWindowPos(hwnd_, noZOrder ? nullptr : HWND_TOPMOST, window_.left, window_.top, window_.right - window_.left, window_.bottom - window_.top, flags);
     ApplyRegion();
@@ -467,10 +474,10 @@ void Surface::ApplyRegion()
         DeleteObject(shape);
 }
 
-void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop)
+void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop, bool raiseTopmost)
 {
     KillTimer(hwnd_, kHideTimer);
-    Place(rect);
+    Place(rect, !raiseTopmost);
     anchor_ = anchor;
     const bool wasVisible = visible_;
     bool wasHiding = hiding_;
@@ -481,8 +488,10 @@ void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop)
         firstPaint_ = !wasHiding;
         StartGlassWait();
         ShowWindow(hwnd_, activate && activatable_ ? SW_SHOW : SW_SHOWNOACTIVATE);
+        if (!wasVisible)
+            ApplyCaptureExclusion();
     }
-    if (!desktopLayer_)
+    if (!desktopLayer_ && raiseTopmost)
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | (activate && activatable_ ? 0 : SWP_NOACTIVATE));
     if (activate && activatable_ && !SetForegroundWindow(hwnd_))
         SwitchToThisWindow(hwnd_, TRUE);
@@ -509,7 +518,14 @@ void Surface::Move(RECT rect, bool keepZOrder)
         frameWanted_ = true;
         return;
     }
-    if (EqualRect(&rect, &rect_))
+    bool monitorChanged = false;
+    if (desktopLayer_) {
+        HMONITOR mon = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitor{sizeof(monitor)};
+        if (mon && GetMonitorInfoW(mon, &monitor) && !EqualRect(&monitor.rcMonitor, &nativeWindow_))
+            monitorChanged = true;
+    }
+    if (!monitorChanged && EqualRect(&rect, &rect_))
         return;
     bool resized = rect.right - rect.left != rect_.right - rect_.left || rect.bottom - rect.top != rect_.bottom - rect_.top;
     Place(rect, keepZOrder);
@@ -518,6 +534,12 @@ void Surface::Move(RECT rect, bool keepZOrder)
         if (resized || desktopLayer_) // desktop translation travels with the pixel buffer
             Invalidate();
     }
+}
+
+void Surface::RaiseTopmost()
+{
+    if (hwnd_ && !desktopLayer_)
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
 void Surface::ReserveResize(D2D1_SIZE_F sizeDip)
@@ -843,6 +865,8 @@ void Surface::Present()
     }
     if (releaseResize_ && !presentPending_ && !nextResize_)
         ReserveResize(D2D1::SizeF());
+    if (onPresented)
+        onPresented();
     if (frameWanted_ && visible_)
         FramePump::Get().Want(hwnd_);
 }

@@ -1,10 +1,16 @@
 #include "shell/games.h"
 #include "shell/shell_taskbar.h"
+#include "shell/system_chrome.h"
 #include "shell/task_model.h"
 #include "shell/task_rules.h"
+#include "shell/tray_host.h"
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -428,6 +434,142 @@ TEST(ShellTaskbarTest, PackagedManifestSelection)
         << "shell_taskbar SelectPackagedAppIdFromManifest check failed";
     EXPECT_EQ(atrium::SelectPackagedAppIdFromManifest(allHiddenXml, "app\\Missing.exe"), "OtherHidden")
         << "shell_taskbar SelectPackagedAppIdFromManifest check failed";
+}
+
+TEST(ShellTaskbarTest, EnforceSettleAndTrayPidChurnBackoff)
+{
+    atrium::ShellEnforcePolicy enforce;
+    constexpr uintptr_t kTray1 = 0x101, kTray2 = 0x202;
+    EXPECT_FALSE(enforce.CanEnforce(1000, 0)) << "missing Shell_TrayWnd cannot enforce";
+    EXPECT_FALSE(enforce.CanEnforce(1000, kTray1)) << "brand new Shell_TrayWnd waits 3 s settle guard";
+    EXPECT_FALSE(enforce.CanEnforce(3999, kTray1)) << "still settling before 3000 ms";
+    EXPECT_TRUE(enforce.CanEnforce(4000, kTray1)) << "allowed once settled";
+
+    EXPECT_EQ(enforce.RecordAutoHideApply(true, 4000), 0ULL) << "first verified apply succeeds without backoff";
+    EXPECT_EQ(enforce.RecordAutoHideApply(true, 8000), 6000ULL) << "repeated re-apply within 15 s backs off 6 s";
+    EXPECT_FALSE(enforce.CanEnforce(13999, kTray1)) << "respects 6 s backoff";
+    EXPECT_TRUE(enforce.CanEnforce(14000, kTray1)) << "allows retry after 6 s backoff";
+    EXPECT_EQ(enforce.RecordAutoHideApply(false, 14000), 12000ULL) << "second failure escalates to 12 s";
+
+    enforce.OnShellRestart(20000, kTray2);
+    EXPECT_FALSE(enforce.CanEnforce(22999, kTray2)) << "OnShellRestart arms 3 s settle guard on new tray";
+    EXPECT_TRUE(enforce.InSettlePeriod(22999, kTray2)) << "InSettlePeriod guards OnShow hook during Explorer startup settle period";
+    EXPECT_FALSE(enforce.InSettlePeriod(23000, kTray2)) << "InSettlePeriod expires after 3 s settle window";
+
+    enforce.RecordAutoHideObserved(true, 40000);
+    EXPECT_EQ(enforce.failures, 0) << "stable auto-hide observation past reapply window resets failures";
+
+    atrium::TrayHostYieldPolicy yield;
+    EXPECT_FALSE(yield.OnShellPid(100, false, false, 1000));
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
+    EXPECT_FALSE(yield.OnShellPid(101, false, false, 5000)) << "single Explorer restart does not arm crash-loop cooldown";
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
+    EXPECT_FALSE(yield.OnShellPid(102, false, false, 9000)) << "repeated rapid PID churn arms RapidLoss cooldown";
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::RapidLoss);
+    bool newlyYielded = false;
+    EXPECT_FALSE(yield.OnExplorerFirst(10000, newlyYielded)) << "yields while Explorer crash-loop cooldown is active";
+    EXPECT_TRUE(yield.OnShellPid(103, false, false, 45000)) << "resumes cleanly once PID stayed stable >= 30 s";
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
+}
+
+TEST(ShellTaskbarTest, TaskReidentifyPolicyBoundedBackoff)
+{
+    EXPECT_TRUE(atrium::NeedsTaskReidentify(false, false)) << "window missing both aumid and exe needs re-identification";
+    EXPECT_FALSE(atrium::NeedsTaskReidentify(true, false)) << "window with AUMID is already identified";
+    EXPECT_FALSE(atrium::NeedsTaskReidentify(false, true)) << "window with exe path is already identified";
+
+    atrium::TaskReidentifyPolicy policy;
+    policy.ScheduleInitial(1000);
+    EXPECT_EQ(policy.retries, 0);
+    EXPECT_FALSE(policy.exhausted);
+    EXPECT_FALSE(policy.Due(1249)) << "first retry waits 250 ms";
+    EXPECT_TRUE(policy.Due(1250)) << "first retry due at +250 ms";
+
+    const std::array<ULONGLONG, 4> expectedNextDeltas = {500, 1000, 2000, 4000};
+    ULONGLONG now = 1250;
+    for (size_t i = 0; i < expectedNextDeltas.size(); ++i) {
+        ASSERT_TRUE(policy.Due(now));
+        policy.RecordRetryFailure(now);
+        EXPECT_FALSE(policy.exhausted);
+        EXPECT_EQ(policy.retries, static_cast<int>(i + 1));
+        EXPECT_FALSE(policy.Due(now + expectedNextDeltas[i] - 1));
+        now += expectedNextDeltas[i];
+        EXPECT_TRUE(policy.Due(now));
+    }
+
+    policy.RecordRetryFailure(now);
+    EXPECT_EQ(policy.retries, atrium::TaskReidentifyPolicy::kMaxRetries);
+    EXPECT_TRUE(policy.exhausted) << "exhausts cleanly after 5 failed retries";
+    EXPECT_FALSE(policy.Due(now + 100000)) << "stops retrying once exhausted";
+}
+
+TEST(ShellTaskbarTest, IconWorkerRetainsImprovedSourceWhileInFlight)
+{
+    std::mutex mu;
+    std::condition_variable cv;
+    bool job1Started = false;
+    bool releaseJob1 = false;
+    bool job2Finished = false;
+    std::vector<std::wstring> seenExes;
+
+    {
+        atrium::detail::TaskIconWorker worker(nullptr, 0, [&](const atrium::detail::TaskIconSource& src, int sizePx, atrium::IconImage& out, bool&) {
+            std::unique_lock lk(mu);
+            seenExes.push_back(src.exePath);
+            if (src.exePath.empty()) {
+                job1Started = true;
+                cv.notify_all();
+                cv.wait(lk, [&] { return releaseJob1; });
+                return false;
+            }
+            out = atrium::IconImage::FromBgra(sizePx, sizePx, std::vector<uint8_t>(static_cast<size_t>(sizePx) * static_cast<size_t>(sizePx) * 4, 0xFF));
+            job2Finished = true;
+            cv.notify_all();
+            return true;
+        });
+
+        worker.SyncLiveKeys({L"game-key"});
+        atrium::detail::TaskIconSource initial;
+        initial.hwnds = {reinterpret_cast<HWND>(0x1234)};
+        EXPECT_TRUE(worker.GetOrRequest(L"game-key", 32, initial).Empty());
+
+        {
+            std::unique_lock lk(mu);
+            ASSERT_TRUE(cv.wait_for(lk, std::chrono::seconds(5), [&] { return job1Started; }));
+        }
+
+        atrium::detail::TaskIconSource improved = initial;
+        improved.exePath = L"C:\\Games\\Endfield.exe";
+        EXPECT_TRUE(worker.GetOrRequest(L"game-key", 32, improved).Empty());
+
+        {
+            std::lock_guard lk(mu);
+            releaseJob1 = true;
+        }
+        cv.notify_all();
+
+        {
+            std::unique_lock lk(mu);
+            ASSERT_TRUE(cv.wait_for(lk, std::chrono::seconds(5), [&] { return job2Finished; }));
+        }
+
+        std::vector<std::wstring> doneIcons;
+        std::vector<std::pair<std::wstring, std::wstring>> doneNames;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            worker.TakeReady(doneIcons, doneNames);
+            if (!doneIcons.empty())
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_EQ(doneIcons.size(), 1U);
+        EXPECT_EQ(doneIcons[0], L"game-key");
+        EXPECT_EQ(worker.GetOrRequest(L"game-key", 32, improved).width, 32);
+    }
+
+    ASSERT_EQ(seenExes.size(), 2U);
+    EXPECT_TRUE(seenExes[0].empty());
+    EXPECT_EQ(seenExes[1], L"C:\\Games\\Endfield.exe");
 }
 
 } // namespace
