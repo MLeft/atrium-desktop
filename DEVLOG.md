@@ -16,7 +16,7 @@
 
 - 现象：卡片框同为 172×112 DIP，但 `StageManager::PoseOf` 用 `min(kBoxW/w, kBoxH/h)` 等比缩放并居中——宽窗口撑满宽度、近方形窗口只能撑满高度，于是某张卡片看起来"小半截"，整列左右边缘不齐。
 - 做法：改成两轴各自铺满（`w = kBoxW * 0.93^j`、`h = kBoxH * 0.93^j`），叠放的后排仍按 0.93 递减；每张卡片严格同尺寸，不裁切、不留底板。代价是各向异性：16:9 窗口横向压 ~14%，近方形窗口横向拉 ~1.5 倍（文字偏宽）。
-- 上游：issue #356 已提，附了 letterbox / cover 两个备选；作者确认后再按流程基于 `upstream/main` 从同分支提 PR，本方案先留在 `local`（提交 `306cde8`）。
+- 上游：issue #356 已改用中文（标题与正文），并补充备选方案——若拉伸不宜作默认，就在台前调度设置页加「窗口缩略图策略」：`stageCardFit` 取 `contain | stretch | cover | letterbox`（等比 / 拉伸 / 裁剪 / 留白），需按四侧约定补齐 C++、C#、schema、SETTINGS-PROTOCOL。作者确认后再按流程基于 `upstream/main` 从同名分支提 PR，本方案先留在 `local`（提交 `306cde8`）。
 - 经验一：停掉 `release` 里的副本后，guard 会很快把主进程拉起来，重新锁住 `release\Atrium\Atrium.exe`，promote 的 robocopy 会无限重试而卡住；卡住时先看 `robocopy` 进程是否还在跑。
 - 经验二：robocopy 被手工中断时返回 1，脚本的 `if ($LASTEXITCODE -ge 8)` 判不出异常，仍会打印 `release ready`；之后必须用 `Get-FileHash` 比对 `dist`/`release` 的 `Atrium.exe`，不能只看脚本输出。
 
