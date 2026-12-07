@@ -45,7 +45,7 @@ float SmoothStep(float a, float b, float x)
 
 } // namespace
 
-StageManager::Pose StageManager::PoseOf(const Entry& e, size_t j, const WindowPicture& p, float angle) const
+StageManager::Pose StageManager::PoseOf(const Entry& e, size_t j, const WindowPicture& /*p*/, float angle) const
 {
     const float dir = onRight_ ? -1.f : 1.f;
     const D2D1_RECT_F box = Box(e);
@@ -55,8 +55,10 @@ StageManager::Pose StageManager::PoseOf(const Entry& e, size_t j, const WindowPi
     pose.oy = pose.cy + kKeystone * (size_.height / 2 - pose.cy);
     pose.angle = angle;
     pose.z = -kStackZ * float(j);
-    const float f = std::min(kBoxW / float(p.width), kBoxH / float(p.height)) * std::pow(0.93f, float(j)); // DIP per picture px
-    const float w = float(p.width) * f, h = float(p.height) * f;
+    // Every card is the box's size: each axis fills it, so a window that is not 172:112 is
+    // stretched to it (a near-square one shows wide) instead of standing smaller in the middle.
+    const float k = std::pow(0.93f, float(j));
+    const float w = kBoxW * k, h = kBoxH * k;
     const float x = pose.cx - w / 2 + dir * kStackDx * float(j), y = pose.cy - h / 2 - kStackDy * float(j);
     pose.rect = D2D1::RectF(x, y, x + w, y + h);
     return pose;
