@@ -12,6 +12,38 @@
 
 ---
 
+## 2026-12-07 · 同步上游 v3.2.0（10 个提交）并更新本机版本
+
+### 1. 同步 `5f90b89..1169372`（10 个提交，tag `v3.2.0`）
+
+- 合并为 `bb8d03d`。上游主线内容：游戏运行时暂停 Atrium（`pauseDuringGames`）、宽度滑块在工作区上限内可见（#343）、边缘召唤/显示器宽度/开始布局同步、休眠全屏截图生命周期、托盘交接加固、设置页英文文案泄漏修正、README 配图改版。
+- 6 处冲突，逐处按「上游实现 + 本地语义」裁决：
+  - `native/core/settings.cpp`：保留本地 `edgeSoftness`/`edgeLightBoost` 的 clamp，宽度上限取上游 `8000`（本地原为 `4000`）。
+  - `settings/Atrium.Settings/BarSettings.Json.cs`：同上，`Width` 上限改 `200..8000`（schema 侧上游已同步为 `max 8000`，四侧一致）。
+  - `native/core/shell/tray_actions.cpp`：判定谓词保留本地 `ShouldTryExeForeground(action, allowProgramWake)`（左键/双击先唤出已存在窗口，右键与双击续点不唤），但 `ForegroundExisting` 采用上游新增的 `targetPid` 形参。
+  - `native/core/shell/wechat_source.h`：`WeChatRow` 同时保留本地 `official` 注释语义与上游新增 `selfSent`；徽标求和保留本地单参 `SumWeChatUnread(rows)`，追加上游 `AcknowledgeWeChatUnread`/`ComputeWeChatBadgeUnread` 声明。
+  - `native/core/shell/wechat_source.cpp`：`PublishInstanceRows` 整段采用上游前台已读/开窗摘要闪烁实现；本地「徽标不计官方号」语义下沉到 `ComputeWeChatBadgeUnread`——抑制条件改为恒含 `r.official`，`blockOfficial` 只作用于通知卡片，形参改无名并加注释说明。
+  - `settings/Atrium.Settings/MainWindow.Extras.cs`：保留本地 `_stPinned`/`_stIcon` 控件字段，采用上游 `StackItemsGroup` + `_stFolderVms`/`_stFileVms`/`_stackIconCache` 的新分组列表；本地旧的 `_stList`/`_stFileList`/`_stCount`/`_stFileCount` 已无引用，随上游移除。
+
+### 2. 构建与验证
+
+- `build.ps1 -Ninja` 127 步通过；`-Tests` 增量 80 步编译出全部测试产物。
+- 首次 `SettingsChecks` 报 `4-way key mismatch ... missing=[widgetLocation*, pauseDuringGames]`，仍是未带 `-Tests` 沿用旧 `display_settings_tests.exe` 的老问题；补建后 **136 keys (4-way) / 818 C++<->C# 差分 / 19 sliders** 全通过。
+- 原生测试 `ctest -R "WeChat|Messenger|Tray|Settings"` 共 99 项：`-j 8` 时 `PersistenceRecoveryTest.SettingsCorruptAndFuture` 偶发失败（并行临时目录竞争），`-j 1` 串行 99/99 通过，单独复跑也通过。
+- promote 到 `release`（脚本识别 `v3.2.0`）：`dist`/`release` 的 `Atrium.exe` 写入时间与大小一致，两个进程均自 `release` 启动，`core.log` 有 `catalog: 253 apps`、托盘项解析正常，无 error/crash。
+
+### 3. 收尾与待办
+
+- 卸载注册表已按用户确认同步为 `Atrium 3.2.0` / `3.2.0`（`InstallLocation` 由程序自身指向 `release`，无需手写）。
+- 游戏暂停（`pauseDuringGames`）与宽度滑块上限属于上游新能力，本机尚未实测。
+
+### 4. 经验
+
+- 上游 `ShouldAllowExeForegroundFallback(bool)` 只是本地 `ShouldTryExeForeground(action, bool)` 的降级版（丢掉 action 维度）；合并时保留本地谓词、只吸收上游新增的 `targetPid` 形参，可同时拿到「右键不唤窗」语义与更严格的进程匹配。
+- 徽标这类“求和口径”冲突不要在两个实现间二选一：把本地口径（官方号永不计数）下沉到上游新函数内部，既保留上游前台已读能力，也不丢本地修复。
+
+---
+
 ## 2026-12-04 · 同步上游 10 个提交；托盘面板 span 宽度方案落到 `local`
 
 ### 1. 同步 `90fab69..5f90b89`（10 个提交）
